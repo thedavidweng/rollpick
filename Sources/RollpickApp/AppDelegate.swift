@@ -23,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        mainWindowController?.flushReportSave()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
@@ -41,38 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         openExternalFolder(url)
         return true
-    }
-
-    @objc func openFolderMenuAction(_ sender: Any?) {
-        mainWindowController?.chooseFolder()
-    }
-
-    @objc func scanMenuAction(_ sender: Any?) {
-        mainWindowController?.runAICull()
-    }
-
-    @objc func applyMenuAction(_ sender: Any?) {
-        mainWindowController?.presentApplySheet()
-    }
-
-    @objc func loadRubricMenuAction(_ sender: Any?) {
-        mainWindowController?.chooseCustomRubric()
-    }
-
-    @objc func resetRubricMenuAction(_ sender: Any?) {
-        mainWindowController?.resetToDefaultRubric()
-    }
-
-    @objc func keyboardShortcutsMenuAction(_ sender: Any?) {
-        mainWindowController?.presentKeyboardShortcuts()
-    }
-
-    @objc func filterMenuAction(_ sender: NSMenuItem) {
-        mainWindowController?.selectFilter(index: sender.tag)
-    }
-
-    @objc func toggleInspectorMenuAction(_ sender: Any?) {
-        mainWindowController?.toggleInspector()
     }
 
     private func openExternalFolder(_ url: URL) {
@@ -100,101 +72,119 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return values.isDirectory == true
     }
 
+    // Commands target the responder chain so MainWindowController validates them against the current state.
     private func installMenuBar() {
+        typealias Window = MainWindowController
         let menuBar = NSMenu()
 
-        let applicationItem = NSMenuItem()
-        menuBar.addItem(applicationItem)
-        let applicationMenu = NSMenu(title: "Rollpick")
-        applicationMenu.addItem(withTitle: "About Rollpick", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        applicationMenu.addItem(.separator())
-        applicationMenu.addItem(withTitle: "Quit Rollpick", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        applicationItem.submenu = applicationMenu
+        menuBar.addSubmenu("Rollpick", [
+            item("About Rollpick", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Settings…", #selector(Window.showSettingsAction(_:)), key: ","),
+            .separator(),
+            item("Hide Rollpick", #selector(NSApplication.hide(_:)), key: "h"),
+            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), key: "h", modifiers: [.command, .option]),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
+            .separator(),
+            item("Quit Rollpick", #selector(NSApplication.terminate(_:)), key: "q"),
+        ])
 
-        let fileItem = NSMenuItem()
-        menuBar.addItem(fileItem)
-        let fileMenu = NSMenu(title: "File")
-        let openItem = fileMenu.addItem(
-            withTitle: "Open Folder…",
-            action: #selector(openFolderMenuAction(_:)),
-            keyEquivalent: "o"
-        )
-        openItem.target = self
-        let scanItem = fileMenu.addItem(
-            withTitle: "Scan with Gemini",
-            action: #selector(scanMenuAction(_:)),
-            keyEquivalent: "r"
-        )
-        scanItem.target = self
-        fileMenu.addItem(.separator())
-        let loadRubricItem = fileMenu.addItem(
-            withTitle: "Load Rubric JSON…",
-            action: #selector(loadRubricMenuAction(_:)),
-            keyEquivalent: "R"
-        )
-        loadRubricItem.keyEquivalentModifierMask = [.command, .shift]
-        loadRubricItem.target = self
-        let resetRubricItem = fileMenu.addItem(
-            withTitle: "Reset to Default Rubric",
-            action: #selector(resetRubricMenuAction(_:)),
-            keyEquivalent: ""
-        )
-        resetRubricItem.target = self
-        fileMenu.addItem(.separator())
-        let applyItem = NSMenuItem(
-            title: "Apply Outputs…",
-            action: #selector(applyMenuAction(_:)),
-            keyEquivalent: "A"
-        )
-        applyItem.keyEquivalentModifierMask = [.command, .shift]
-        applyItem.target = self
-        fileMenu.addItem(applyItem)
-        fileItem.submenu = fileMenu
+        menuBar.addSubmenu("File", [
+            item("Open Folder…", #selector(Window.openFolderAction(_:)), key: "o"),
+            item("Run AI Cull", #selector(Window.toggleAICullAction(_:)), key: "r"),
+            .separator(),
+            item("Use Rubric JSON…", #selector(Window.loadRubricAction(_:)), key: "r", modifiers: [.command, .shift]),
+            item("Use Default Rubric", #selector(Window.resetRubricAction(_:))),
+            .separator(),
+            item("Apply Outputs…", #selector(Window.applyOutputsAction(_:)), key: "a", modifiers: [.command, .shift]),
+            .separator(),
+            item("Close", #selector(NSWindow.performClose(_:)), key: "w"),
+        ])
 
-        let viewItem = NSMenuItem()
-        menuBar.addItem(viewItem)
-        let viewMenu = NSMenu(title: "View")
-        for (index, filter) in CullSessionStore.Filter.allCases.enumerated() {
-            let item = viewMenu.addItem(
-                withTitle: "Filter \(filter.title)",
-                action: #selector(filterMenuAction(_:)),
-                keyEquivalent: String(index + 1)
+        menuBar.addSubmenu("Edit", [
+            item("Undo", Selector(("undo:")), key: "z"),
+            item("Redo", Selector(("redo:")), key: "z", modifiers: [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), key: "x"),
+            item("Copy", #selector(NSText.copy(_:)), key: "c"),
+            item("Paste", #selector(NSText.paste(_:)), key: "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), key: "a"),
+        ])
+
+        let ratingItems = (0...5).map { rating in
+            let menuItem = item(
+                rating == 0 ? "No Rating" : String(repeating: "★", count: rating),
+                #selector(Window.rateAction(_:)),
+                key: "\(rating)",
+                modifiers: []
             )
-            item.target = self
-            item.tag = index
+            menuItem.tag = rating
+            return menuItem
         }
-        viewMenu.addItem(.separator())
-        let inspectorItem = viewMenu.addItem(
-            withTitle: "Toggle Inspector",
-            action: #selector(toggleInspectorMenuAction(_:)),
-            keyEquivalent: "i"
-        )
-        inspectorItem.keyEquivalentModifierMask = [.command, .option]
-        inspectorItem.target = self
-        viewItem.submenu = viewMenu
+        let ratingMenuItem = NSMenuItem(title: "Rating", action: nil, keyEquivalent: "")
+        ratingMenuItem.submenu = NSMenu(title: "Rating", items: ratingItems)
 
-        let windowItem = NSMenuItem()
-        menuBar.addItem(windowItem)
-        let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
-        windowMenu.addItem(.separator())
-        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        windowItem.submenu = windowMenu
+        menuBar.addSubmenu("Photo", [
+            item("Pick", #selector(Window.markPickAction(_:)), key: "p", modifiers: []),
+            item("Review", #selector(Window.markReviewAction(_:)), key: "u", modifiers: []),
+            item("Reject", #selector(Window.markRejectAction(_:)), key: "x", modifiers: []),
+            ratingMenuItem,
+            .separator(),
+            item("Keep This Frame, Reject Rest of Burst", #selector(Window.keepBestOfBurstAction(_:)), key: "b", modifiers: []),
+            .separator(),
+            item("Quick Look", #selector(Window.quickLookAction(_:)), key: " ", modifiers: []),
+            item("Reveal in Finder", #selector(Window.revealInFinderAction(_:)), key: "\r"),
+            .separator(),
+            item("Move to Next Photo After Marking", #selector(Window.toggleAutoAdvanceAction(_:))),
+        ])
+
+        var viewItems: [NSMenuItem] = CullSessionStore.Filter.allCases.enumerated().map { index, filter in
+            let menuItem = item("Show \(filter.title)", #selector(Window.filterAction(_:)), key: "\(index + 1)")
+            menuItem.tag = index
+            return menuItem
+        }
+        viewItems.append(.separator())
+        viewItems.append(item("Hide Inspector", #selector(Window.toggleInspectorPaneAction(_:)), key: "i", modifiers: [.command, .option]))
+        menuBar.addSubmenu("View", viewItems)
+
+        let windowMenu = menuBar.addSubmenu("Window", [
+            item("Minimize", #selector(NSWindow.miniaturize(_:)), key: "m"),
+            item("Zoom", #selector(NSWindow.zoom(_:))),
+        ])
         NSApp.windowsMenu = windowMenu
 
-        let helpItem = NSMenuItem()
-        menuBar.addItem(helpItem)
-        let helpMenu = NSMenu(title: "Help")
-        let shortcutsItem = helpMenu.addItem(
-            withTitle: "Keyboard Shortcuts",
-            action: #selector(keyboardShortcutsMenuAction(_:)),
-            keyEquivalent: "?"
-        )
-        shortcutsItem.target = self
-        helpItem.submenu = helpMenu
+        let helpMenu = menuBar.addSubmenu("Help", [
+            item("Keyboard Shortcuts", #selector(Window.showKeyboardShortcutsAction(_:)), key: "/"),
+        ])
         NSApp.helpMenu = helpMenu
 
         NSApp.mainMenu = menuBar
+    }
+
+    private func item(
+        _ title: String,
+        _ action: Selector,
+        key: String = "",
+        modifiers: NSEvent.ModifierFlags = [.command]
+    ) -> NSMenuItem {
+        let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        menuItem.keyEquivalentModifierMask = modifiers
+        return menuItem
+    }
+}
+
+private extension NSMenu {
+    convenience init(title: String, items: [NSMenuItem]) {
+        self.init(title: title)
+        self.items = items
+    }
+
+    @discardableResult
+    func addSubmenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+        let submenu = NSMenu(title: title, items: items)
+        let container = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        container.submenu = submenu
+        addItem(container)
+        return submenu
     }
 }

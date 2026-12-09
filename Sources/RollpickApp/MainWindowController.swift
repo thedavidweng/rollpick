@@ -14,15 +14,13 @@ enum MainWindowError: LocalizedError {
 }
 
 @MainActor
-final class MainWindowController: NSWindowController, NSToolbarDelegate {
+final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation, NSToolbarItemValidation {
     private enum ToolbarItemID {
         static let open = NSToolbarItem.Identifier("rollpick.open")
         static let filter = NSToolbarItem.Identifier("rollpick.filter")
         static let scan = NSToolbarItem.Identifier("rollpick.scan")
         static let progress = NSToolbarItem.Identifier("rollpick.progress")
-        static let rubric = NSToolbarItem.Identifier("rollpick.rubric")
         static let apply = NSToolbarItem.Identifier("rollpick.apply")
-        static let apiKey = NSToolbarItem.Identifier("rollpick.apiKey")
     }
 
     private let store: CullSessionStore
@@ -32,10 +30,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     private let filterControl = NSSegmentedControl()
     private let scanProgressIndicator = NSProgressIndicator()
     private let statusBar = StatusBarView()
+    private let reportQueue = DispatchQueue(label: "rollpick.report-save", qos: .utility)
+    private var scanToolbarItem: NSToolbarItem?
     private var answerCache: SQLiteAnswerCache?
     private var answerCacheURL: URL?
     private var folderLoadTask: Task<Void, Never>?
     private var cullTask: Task<Void, Never>?
+    private var reportSaveTask: Task<Void, Never>?
     private var activeApplySheet: ApplySheetController?
     private var activeAPIKeySheet: APIKeySheetController?
     private var activeShortcutsHUD: KeyboardShortcutsHUDController?
@@ -43,15 +44,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     private var cullGeneration = 0
     private var isLoadingFolder = false
     private var isRunningCull = false
-    private var activeRubricName: String
     private var launchRubricNotice: String?
     private var lastScanProgress: CullEngine.Progress?
 
     init() {
         let rubricResolution = RubricSettingsStore.loadActive()
-        activeRubricName = rubricResolution.displayName
         launchRubricNotice = rubricResolution.notice
-        store = CullSessionStore(rubric: rubricResolution.rubric)
+        store = CullSessionStore(rubric: rubricResolution.rubric, customRubricPath: rubricResolution.customPath)
         gridController = PhotoGridViewController(store: store)
         inspectorController = InspectorViewController(store: store)
 
@@ -63,13 +62,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         )
         window.title = "Rollpick"
         window.minSize = NSSize(width: 900, height: 560)
-        window.center()
+        window.setFrameAutosaveName("RollpickMainWindow")
+        if !window.setFrameUsingName("RollpickMainWindow") {
+            window.center()
+        }
         super.init(window: window)
+        store.undoManager = window.undoManager
 
         configureSplitView()
         configureToolbar()
         wireCallbacks()
-        updateStatusBar()
+        updateChrome()
     }
 
     @available(*, unavailable)
@@ -81,12 +84,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let gridItem = NSSplitViewItem(viewController: gridController)
         gridItem.minimumThickness = 520
         let inspectorItem = NSSplitViewItem(viewController: inspectorController)
-        inspectorItem.minimumThickness = 320
+        inspectorItem.minimumThickness = 300
         inspectorItem.maximumThickness = 420
         inspectorItem.canCollapse = true
         inspectorItem.holdingPriority = .defaultHigh
         splitViewController.addSplitViewItem(gridItem)
         splitViewController.addSplitViewItem(inspectorItem)
+        splitViewController.splitView.autosaveName = "RollpickMainSplit"
 
         let containerController = NSViewController()
         let containerView = NSView(frame: NSRect(x: 0, y: 0, width: 1_160, height: 760))
@@ -117,12 +121,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         filterControl.trackingMode = .selectOne
         for (index, filter) in CullSessionStore.Filter.allCases.enumerated() {
             filterControl.setLabel(filter.title, forSegment: index)
-            filterControl.setWidth(66, forSegment: index)
+            filterControl.setToolTip("Show \(filter.title.lowercased()) (⌘\(index + 1))", forSegment: index)
         }
         filterControl.selectedSegment = 0
         filterControl.target = self
         filterControl.action = #selector(filterControlChanged(_:))
-        filterControl.sizeToFit()
+        filterControl.setAccessibilityLabel("Filter photos")
 
         scanProgressIndicator.style = .bar
         scanProgressIndicator.controlSize = .small
@@ -142,7 +146,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             self?.storeDidChange()
         }
         store.onTriageStateChange = { [weak self] in
-            self?.persistReportNow()
+            self?.scheduleReportSave()
         }
         gridController.onOpenFolder = { [weak self] url in
             self?.openFolder(url)
@@ -156,18 +160,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         gridController.onSelectionChanged = { [weak self] row in
             self?.inspectorController.select(row: row)
         }
-        inspectorController.onThresholdsChanged = { [weak self] hardReject, pick, review in
-            self?.store.updateThresholds(hardReject: hardReject, pick: pick, review: review)
+        gridController.onNotice = { [weak self] message in
+            self?.statusBar.showNotice(message)
+        }
+        inspectorController.onKeepBestOfBurst = { [weak self] in
+            self?.gridController.keepBestOfBurstForSelection()
         }
     }
 
     func finishLaunching() {
-        updateStatusBar()
+        updateChrome()
         if let launchRubricNotice {
             statusBar.showNotice(launchRubricNotice)
             self.launchRubricNotice = nil
         }
     }
+
+    // MARK: - Folder
 
     func chooseFolder() {
         guard let window else {
@@ -178,7 +187,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Open"
-        panel.message = "Choose a photo folder"
+        panel.message = "Choose a folder of photos to cull"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else {
                 return
@@ -188,6 +197,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     func openFolder(_ rootURL: URL) {
+        flushReportSave()
         folderLoadTask?.cancel()
         cullTask?.cancel()
         folderLoadGeneration += 1
@@ -200,9 +210,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         answerCacheURL = nil
         inspectorController.setAnswerCache(nil)
         showProgress(indeterminate: true)
-        window?.subtitle = "Scanning folder…"
-        statusBar.setSummary("\(rootURL.lastPathComponent) · scanning folder…")
-        statusBar.setStatus(activeRubricName)
+        gridController.setLoading(folderName: rootURL.lastPathComponent)
+        updateChrome()
 
         folderLoadTask = Task { @MainActor [weak self] in
             guard let self else {
@@ -228,22 +237,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                 guard !Task.isCancelled else {
                     return
                 }
+                self.store.filter = .all
                 self.store.loadFolder(rootURL: rootURL, assets: assets)
-                self.window?.title = "Rollpick — \(rootURL.lastPathComponent)"
-                self.window?.subtitle = "\(assets.count) photos"
+                self.window?.title = rootURL.lastPathComponent
+                self.window?.representedURL = rootURL
+                NSDocumentController.shared.noteNewRecentDocumentURL(rootURL)
                 self.restoreSessionIfPossible(
                     persistedSession,
                     reportLoadError: reportLoadError,
                     assetCount: assets.count
                 )
-                self.updateStatusBar()
             } catch {
                 guard !Task.isCancelled else {
                     return
                 }
-                self.presentError(error, title: "Folder scan failed")
-                self.window?.subtitle = ""
-                self.updateStatusBar()
+                self.presentError(error, title: "“\(rootURL.lastPathComponent)” could not be read")
             }
         }
     }
@@ -262,22 +270,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                 rubricMatches = persistedSession.rubricVersion == store.rubric.version
             }
             guard rubricMatches else {
-                statusBar.showNotice("Saved report was made with another rubric; scan again for \(activeRubricName).")
+                statusBar.showNotice("Your saved results used a different rubric. Run AI Cull (⌘R) to score with \(store.rubricDisplayName).")
                 return
             }
             if store.installRestoredReport(persistedSession) {
-                statusBar.showNotice("Restored \(store.evaluatedCount) evaluations from .rollpick/report.json · 0 API calls")
+                statusBar.showNotice("Picked up where you left off · \(store.evaluatedCount) photos restored, no API calls")
             } else if assetCount > 0 {
-                statusBar.showNotice("Saved report does not match this folder; starting fresh.")
+                statusBar.showNotice("Saved results don’t match the photos in this folder, so Rollpick is starting fresh.")
             }
         } else if reportLoadError != nil {
-            statusBar.showNotice("Saved report could not be read; starting fresh.")
+            statusBar.showNotice("Saved results could not be read, so Rollpick is starting fresh.")
         }
     }
 
+    // MARK: - AI Cull
+
     func runAICull() {
         guard !store.assets.isEmpty else {
-            presentMessage("Open a photo folder before scanning.", title: "No folder open")
             return
         }
         let provider = APISettingsStore.provider
@@ -285,21 +294,32 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         do {
             endpointURL = try APISettingsStore.endpointURL(provider: provider)
         } catch {
-            presentError(error, title: "Invalid Decisions endpoint")
-            presentAPIKeySheet()
+            presentAPIKeySheet(reason: "The saved endpoint is not valid. Fix it to run AI Cull.", resumesScan: true)
             return
         }
         let apiKey = APIKeyStore.resolvedKey(provider: provider) ?? ""
         if apiKey.isEmpty, !APISettingsStore.allowsEmptyKey(provider: provider, endpointURL: endpointURL) {
-            presentAPIKeySheet()
+            presentAPIKeySheet(reason: "AI Cull needs an API key for \(provider.title). It starts as soon as you save one.", resumesScan: true)
             return
         }
         do {
             let cache = try ensureAnswerCache()
             startDecisionsScan(provider: provider, endpointURL: endpointURL, apiKey: apiKey, cache: cache)
         } catch {
-            presentError(error, title: "Answer cache could not be opened")
+            presentError(error, title: "The answer cache could not be opened")
         }
+    }
+
+    func stopAICull() {
+        guard isRunningCull else {
+            return
+        }
+        cullTask?.cancel()
+        cullGeneration += 1
+        isRunningCull = false
+        hideProgressIfIdle()
+        statusBar.showNotice("AI Cull stopped. Answers received so far are cached, so the next run picks up faster.")
+        updateChrome()
     }
 
     private func startDecisionsScan(
@@ -316,8 +336,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         showProgress(indeterminate: false)
         scanProgressIndicator.doubleValue = 0
         scanProgressIndicator.maxValue = Double(max(1, store.assets.count))
-        window?.subtitle = "Scanning with \(provider.title)…"
-        updateStatusBar()
+        updateChrome()
 
         let assets = store.assets
         let rubric = store.rubric
@@ -362,52 +381,63 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                         }
                     }
                 )
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, generation == self.cullGeneration else {
                     return
                 }
                 self.store.installAIReport(report)
-                let didPersist = self.persistReportNow()
-                self.window?.subtitle = "\(report.pickCount) picks · \(report.reviewCount) review · \(report.rejectCount) rejects"
-                if didPersist {
-                    self.statusBar.showNotice("Scan complete · report saved to .rollpick/report.json")
+                if self.persistReportNow() {
+                    self.statusBar.showNotice("AI Cull finished · \(report.pickCount) picks, \(report.reviewCount) to review, \(report.rejectCount) rejects")
                 }
-                self.updateStatusBar()
             } catch {
-                if error is CancellationError {
+                guard !(error is CancellationError), generation == self.cullGeneration else {
                     return
                 }
-                self.presentError(error, title: "AI scan failed")
-                self.window?.subtitle = ""
-                self.updateStatusBar()
+                self.presentScanError(error)
             }
         }
     }
 
+    // MARK: - Sheets
+
     func presentApplySheet() {
-        guard let window else {
+        guard let window, !store.evaluatedRowsForOutput.isEmpty else {
             return
         }
-        guard !store.evaluatedRowsForOutput.isEmpty else {
-            presentMessage("Run AI Cull or flag at least one photo before applying outputs.", title: "Nothing to apply")
-            return
-        }
+        flushReportSave()
         let sheet = ApplySheetController(store: store)
         activeApplySheet = sheet
-        sheet.present(under: window) { [weak self] message in
-            self?.presentMessage(message, title: "Apply Outputs")
+        sheet.present(under: window) { [weak self] message, failedCount in
             self?.activeApplySheet = nil
+            if failedCount > 0 {
+                self?.presentMessage(message, title: "Some outputs could not be written")
+            } else {
+                self?.statusBar.showNotice(message)
+            }
         }
     }
 
-    func presentAPIKeySheet() {
+    func presentAPIKeySheet(reason: String? = nil, resumesScan: Bool = false) {
         guard let window else {
             return
         }
         let sheet = APIKeySheetController()
+        sheet.reason = reason
         activeAPIKeySheet = sheet
-        sheet.present(under: window) { [weak self] in
-            self?.activeAPIKeySheet = nil
+        sheet.present(under: window) { [weak self, weak sheet] in
+            guard let self, resumesScan, sheet?.isPresented == false, self.isAPIConfigured else {
+                return
+            }
+            self.runAICull()
         }
+    }
+
+    private var isAPIConfigured: Bool {
+        let provider = APISettingsStore.provider
+        guard let endpointURL = try? APISettingsStore.endpointURL(provider: provider) else {
+            return false
+        }
+        return APIKeyStore.resolvedKey(provider: provider) != nil
+            || APISettingsStore.allowsEmptyKey(provider: provider, endpointURL: endpointURL)
     }
 
     func chooseCustomRubric() {
@@ -419,7 +449,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.json]
-        panel.prompt = "Load Rubric"
+        panel.prompt = "Use Rubric"
         panel.message = "Choose a rubric JSON file"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else {
@@ -427,17 +457,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             }
             do {
                 let rubric = try RubricLoader.load(url: url)
-                RubricSettingsStore.customRubricPath = url.path
-                self.store.replaceRubric(rubric)
-                self.activeRubricName = RubricSettingsStore.displayName(
-                    fileName: url.lastPathComponent,
-                    version: rubric.version
-                )
-                self.lastScanProgress = nil
-                self.updateStatusBar()
-                self.statusBar.showNotice("Using custom rubric “\(url.lastPathComponent)”. Scan again to evaluate with it.")
+                self.switchRubric(to: rubric, customPath: url.path)
             } catch {
-                self.presentError(error, title: "Invalid rubric JSON")
+                self.presentError(error, title: "“\(url.lastPathComponent)” is not a valid rubric")
             }
         }
     }
@@ -446,16 +468,24 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         guard let rubric = try? EmbeddedRubric.load() else {
             return
         }
-        RubricSettingsStore.customRubricPath = nil
-        store.replaceRubric(rubric)
-        activeRubricName = RubricSettingsStore.displayName(fileName: nil, version: rubric.version)
+        switchRubric(to: rubric, customPath: nil)
+    }
+
+    private func switchRubric(to rubric: RubricConfig, customPath: String?) {
+        let hadResults = store.evaluatedCount > 0
+        store.replaceRubric(rubric, customPath: customPath)
         lastScanProgress = nil
-        updateStatusBar()
-        statusBar.showNotice("Using the default rubric.")
+        updateChrome()
+        let name = store.rubricDisplayName
+        statusBar.showNotice(
+            hadResults
+                ? "Now using \(name). Earlier results were cleared · ⌘Z brings them back · ⌘R scores with the new rubric"
+                : "Now using \(name) · ⌘R to run AI Cull with it"
+        )
     }
 
     func presentKeyboardShortcuts() {
-        guard let window else {
+        guard let window, window.attachedSheet == nil else {
             return
         }
         let hud = KeyboardShortcutsHUDController()
@@ -463,62 +493,249 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         hud.present(under: window)
     }
 
-    func selectFilter(index: Int) {
-        gridController.selectFilter(index: index)
-    }
-
     func toggleInspector() {
         guard let item = splitViewController.splitViewItems.last else {
             return
         }
-        item.isCollapsed.toggle()
+        item.animator().isCollapsed.toggle()
     }
+
+    // MARK: - Menu and toolbar commands
+
+    @objc func openFolderAction(_ sender: Any?) {
+        chooseFolder()
+    }
+
+    @objc func toggleAICullAction(_ sender: Any?) {
+        if isRunningCull {
+            stopAICull()
+        } else {
+            runAICull()
+        }
+    }
+
+    @objc func applyOutputsAction(_ sender: Any?) {
+        presentApplySheet()
+    }
+
+    @objc func loadRubricAction(_ sender: Any?) {
+        chooseCustomRubric()
+    }
+
+    @objc func resetRubricAction(_ sender: Any?) {
+        resetToDefaultRubric()
+    }
+
+    @objc func showSettingsAction(_ sender: Any?) {
+        presentAPIKeySheet()
+    }
+
+    @objc func showKeyboardShortcutsAction(_ sender: Any?) {
+        presentKeyboardShortcuts()
+    }
+
+    @objc func filterAction(_ sender: NSMenuItem) {
+        gridController.selectFilter(index: sender.tag)
+    }
+
+    @objc func toggleInspectorPaneAction(_ sender: Any?) {
+        toggleInspector()
+    }
+
+    @objc func markPickAction(_ sender: Any?) {
+        gridController.markSelection(.pick)
+    }
+
+    @objc func markReviewAction(_ sender: Any?) {
+        gridController.markSelection(.review)
+    }
+
+    @objc func markRejectAction(_ sender: Any?) {
+        gridController.markSelection(.reject)
+    }
+
+    @objc func rateAction(_ sender: NSMenuItem) {
+        gridController.rateSelection(sender.tag)
+    }
+
+    @objc func keepBestOfBurstAction(_ sender: Any?) {
+        gridController.keepBestOfBurstForSelection()
+    }
+
+    @objc func quickLookAction(_ sender: Any?) {
+        gridController.toggleQuickLook()
+    }
+
+    @objc func revealInFinderAction(_ sender: Any?) {
+        gridController.revealInFinder()
+    }
+
+    @objc func toggleAutoAdvanceAction(_ sender: Any?) {
+        GridPreferences.autoAdvance.toggle()
+        statusBar.showNotice(GridPreferences.autoAdvance ? "Auto-advance on: marking a photo moves to the next one." : "Auto-advance off: marking keeps the current photo selected.")
+    }
+
+    /// Plain-letter shortcuts must not fire while the user types in a text field or a sheet is open.
+    private var canTriageSelection: Bool {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil, !(window.firstResponder is NSText) else {
+            return false
+        }
+        return gridController.hasSelection
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard window?.attachedSheet == nil else {
+            return false
+        }
+        switch menuItem.action {
+        case #selector(toggleAICullAction(_:)):
+            menuItem.title = isRunningCull ? "Stop AI Cull" : "Run AI Cull"
+            return isRunningCull || (!store.assets.isEmpty && !isLoadingFolder)
+        case #selector(applyOutputsAction(_:)):
+            return !store.evaluatedRowsForOutput.isEmpty && !isRunningCull
+        case #selector(loadRubricAction(_:)):
+            return !isRunningCull
+        case #selector(resetRubricAction(_:)):
+            return store.customRubricPath != nil && !isRunningCull
+        case #selector(filterAction(_:)):
+            menuItem.state = store.filter.rawValue == menuItem.tag ? .on : .off
+            return store.rootURL != nil
+        case #selector(toggleInspectorPaneAction(_:)):
+            menuItem.title = splitViewController.splitViewItems.last?.isCollapsed == true ? "Show Inspector" : "Hide Inspector"
+            return true
+        case #selector(toggleAutoAdvanceAction(_:)):
+            menuItem.state = GridPreferences.autoAdvance ? .on : .off
+            return true
+        case #selector(rateAction(_:)):
+            menuItem.state = gridController.selectedRow?.evaluation?.starRating == menuItem.tag && gridController.selectedRow?.evaluation != nil ? .on : .off
+            return canTriageSelection
+        case #selector(markPickAction(_:)), #selector(markReviewAction(_:)), #selector(markRejectAction(_:)):
+            let verdict: CullVerdict = menuItem.action == #selector(markPickAction(_:)) ? .pick
+                : menuItem.action == #selector(markReviewAction(_:)) ? .review : .reject
+            menuItem.state = gridController.selectedRow?.evaluation?.verdict == verdict ? .on : .off
+            return canTriageSelection
+        case #selector(quickLookAction(_:)), #selector(revealInFinderAction(_:)):
+            return canTriageSelection
+        case #selector(keepBestOfBurstAction(_:)):
+            return canTriageSelection && gridController.selectedRowIsInBurst
+        default:
+            return true
+        }
+    }
+
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        guard window?.attachedSheet == nil else {
+            return false
+        }
+        switch item.itemIdentifier {
+        case ToolbarItemID.scan:
+            return isRunningCull || (!store.assets.isEmpty && !isLoadingFolder)
+        case ToolbarItemID.apply:
+            return !store.evaluatedRowsForOutput.isEmpty && !isRunningCull
+        default:
+            return true
+        }
+    }
+
+    // MARK: - State presentation
 
     private func storeDidChange() {
         gridController.refresh()
         inspectorController.refresh()
-        filterControl.selectedSegment = store.filter.rawValue
-        updateWindowSubtitleCounts()
+        updateChrome()
+    }
+
+    private func updateChrome() {
+        updateFilterControl()
+        updateWindowSubtitle()
+        updateScanToolbarItem()
         updateStatusBar()
     }
 
-    private func updateWindowSubtitleCounts() {
-        guard !store.assets.isEmpty else {
+    private func updateFilterControl() {
+        for (index, filter) in CullSessionStore.Filter.allCases.enumerated() {
+            let count = store.count(for: filter)
+            filterControl.setLabel(store.rootURL == nil || (filter != .all && count == 0) ? filter.title : "\(filter.title) \(count)", forSegment: index)
+            filterControl.setWidth(0, forSegment: index)
+        }
+        filterControl.selectedSegment = store.filter.rawValue
+        filterControl.isEnabled = store.rootURL != nil && !isLoadingFolder
+    }
+
+    private func updateWindowSubtitle() {
+        if isLoadingFolder {
+            window?.subtitle = "Reading folder…"
+        } else if isRunningCull {
+            window?.subtitle = lastScanProgress.map { "AI Cull \($0.completed) of \($0.total)" } ?? "Starting AI Cull…"
+        } else if store.rootURL != nil {
+            window?.subtitle = "\(store.assets.count) photos"
+        } else {
+            window?.subtitle = ""
+        }
+    }
+
+    private func updateScanToolbarItem() {
+        guard let scanToolbarItem else {
             return
         }
-        if !isRunningCull && !isLoadingFolder {
-            window?.subtitle = "\(store.assets.count) photos · \(store.pickCount) picks · \(store.reviewCount) review · \(store.rejectCount) rejects"
-        }
+        scanToolbarItem.label = isRunningCull ? "Stop" : "AI Cull"
+        scanToolbarItem.image = NSImage(
+            systemSymbolName: isRunningCull ? "stop.circle" : "sparkles",
+            accessibilityDescription: isRunningCull ? "Stop AI Cull" : "Run AI Cull"
+        )
+        scanToolbarItem.toolTip = isRunningCull
+            ? "Stop AI Cull (⌘R). Answers received so far stay cached."
+            : "Score every photo and pick the best of each burst (⌘R)"
     }
 
     private func updateStatusBar() {
-        if let rootURL = store.rootURL {
-            statusBar.setSummary(
-                "\(rootURL.lastPathComponent) · \(store.assets.count) photos · \(store.pickCount) picks · \(store.reviewCount) review · \(store.rejectCount) reject · \(store.burstCount) bursts"
-            )
+        if let rootURL = store.rootURL, !isLoadingFolder {
+            var parts = ["\(rootURL.lastPathComponent)", "\(store.evaluatedCount) of \(store.assets.count) culled"]
+            if store.burstCount > 0 {
+                parts.append(store.burstCount == 1 ? "1 burst" : "\(store.burstCount) bursts")
+            }
+            statusBar.setSummary(parts.joined(separator: " · "))
         } else {
-            statusBar.setSummary("No folder open")
+            statusBar.setSummary(isLoadingFolder ? "Reading folder…" : "No folder open")
         }
 
-        if isLoadingFolder {
-            statusBar.setStatus("\(activeRubricName) · scanning folder…")
-        } else if isRunningCull {
-            if let lastScanProgress {
-                statusBar.setStatus(scanProgressText(lastScanProgress))
-            } else {
-                statusBar.setStatus("\(activeRubricName) · preparing scan…")
-            }
+        if isRunningCull {
+            statusBar.setStatus(lastScanProgress.map(scanProgressText) ?? "Preparing AI Cull…")
         } else if let lastScanProgress {
-            statusBar.setStatus("\(activeRubricName) · \(scanStatsText(lastScanProgress))")
+            statusBar.setStatus("\(store.rubricDisplayName) · \(scanStatsText(lastScanProgress))")
         } else {
-            statusBar.setStatus(activeRubricName)
+            statusBar.setStatus(store.rubricDisplayName)
         }
+        statusBar.setHint(nextStepHint())
+    }
+
+    private func nextStepHint() -> String {
+        if isLoadingFolder {
+            return ""
+        }
+        guard store.rootURL != nil else {
+            return "Open a folder (⌘O) or drop one onto the window"
+        }
+        guard !store.assets.isEmpty else {
+            return ""
+        }
+        if isRunningCull {
+            return "You can keep marking photos while AI Cull runs"
+        }
+        if store.evaluatedCount == 0 {
+            return "Run AI Cull (⌘R), or mark photos yourself with P, U, X"
+        }
+        if store.reviewCount > 0 {
+            return "\(store.reviewCount) to review · ⌘3 shows them"
+        }
+        if store.evaluatedCount < store.assets.count {
+            return "\(store.assets.count - store.evaluatedCount) photos not culled yet"
+        }
+        return "Every photo has a decision · ⌘⇧A writes ratings and tags"
     }
 
     private func scanProgressText(_ progress: CullEngine.Progress) -> String {
-        let base = "Scanning \(progress.completed)/\(progress.total)"
-        let stem = progress.currentStem.map { " · \($0)" } ?? ""
-        return "\(base)\(stem) · \(progress.cachedHits) hits · \(progress.apiCalls) calls"
+        "\(progress.cachedHits) from cache · \(progress.apiCalls) API calls"
     }
 
     private func scanStatsText(_ progress: CullEngine.Progress) -> String {
@@ -545,11 +762,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         scanProgressIndicator.isIndeterminate = false
         scanProgressIndicator.maxValue = Double(max(1, progress.total))
         scanProgressIndicator.doubleValue = Double(progress.completed)
-        if let stem = progress.currentStem {
-            window?.subtitle = "Scanning \(progress.completed)/\(progress.total) · \(stem)"
-        } else {
-            window?.subtitle = "Scanning \(progress.completed)/\(progress.total)"
-        }
+        updateWindowSubtitle()
         updateStatusBar()
     }
 
@@ -564,8 +777,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             return
         }
         isLoadingFolder = false
+        gridController.setLoading(folderName: nil)
         hideProgressIfIdle()
-        updateStatusBar()
+        updateChrome()
+        gridController.focusGrid()
     }
 
     private func finishCull(generation: Int) {
@@ -574,7 +789,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         isRunningCull = false
         hideProgressIfIdle()
-        updateStatusBar()
+        updateChrome()
     }
 
     private func hideProgressIfIdle() {
@@ -585,16 +800,57 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         scanProgressIndicator.isHidden = true
     }
 
+    // MARK: - Persistence
+
+    /// Coalesces rapid triage keystrokes into one background write; the serial queue keeps writes in order.
+    private func scheduleReportSave() {
+        guard let rootURL = store.rootURL else {
+            return
+        }
+        reportSaveTask?.cancel()
+        reportSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.store.rootURL == rootURL,
+                let snapshot = self.store.makePersistedSession()
+            else {
+                return
+            }
+            self.reportSaveTask = nil
+            self.reportQueue.async { [weak self] in
+                do {
+                    try SessionReportStore.save(snapshot, rootURL: rootURL)
+                } catch {
+                    Task { @MainActor in
+                        self?.statusBar.showNotice("Your marks could not be saved to .rollpick/report.json. Check that the folder is writable.")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes any pending triage change synchronously, e.g. before switching folders or quitting.
+    func flushReportSave() {
+        guard let pending = reportSaveTask else {
+            reportQueue.sync {}
+            return
+        }
+        pending.cancel()
+        reportSaveTask = nil
+        persistReportNow()
+    }
+
     @discardableResult
     private func persistReportNow() -> Bool {
         guard let rootURL = store.rootURL, let snapshot = store.makePersistedSession() else {
             return false
         }
         do {
-            try SessionReportStore.save(snapshot, rootURL: rootURL)
+            try reportQueue.sync {
+                try SessionReportStore.save(snapshot, rootURL: rootURL)
+            }
             return true
         } catch {
-            statusBar.showNotice("Triage report could not be saved.")
+            statusBar.showNotice("Your marks could not be saved to .rollpick/report.json. Check that the folder is writable.")
             return false
         }
     }
@@ -618,6 +874,24 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         return cache
     }
 
+    // MARK: - Alerts
+
+    private func presentScanError(_ error: any Error) {
+        guard let window else {
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "AI Cull stopped with an error"
+        alert.informativeText = "\(error.localizedDescription)\n\nAnswers received before the error are cached. Check your API settings, then run AI Cull again."
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "API Settings…")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertSecondButtonReturn {
+                self?.presentAPIKeySheet(resumesScan: true)
+            }
+        }
+    }
+
     private func presentError(_ error: any Error, title: String) {
         presentMessage(error.localizedDescription, title: title)
     }
@@ -634,28 +908,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     }
 
     @objc private func filterControlChanged(_ sender: NSSegmentedControl) {
-        selectFilter(index: sender.selectedSegment)
+        gridController.selectFilter(index: sender.selectedSegment)
+        gridController.focusGrid()
     }
 
-    @objc private func toolbarOpenAction(_ sender: Any?) {
-        chooseFolder()
-    }
-
-    @objc private func toolbarScanAction(_ sender: Any?) {
-        runAICull()
-    }
-
-    @objc private func toolbarRubricAction(_ sender: Any?) {
-        chooseCustomRubric()
-    }
-
-    @objc private func toolbarApplyAction(_ sender: Any?) {
-        presentApplySheet()
-    }
-
-    @objc private func toolbarAPIKeyAction(_ sender: Any?) {
-        presentAPIKeySheet()
-    }
+    // MARK: - NSToolbarDelegate
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
@@ -663,11 +920,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             .flexibleSpace,
             ToolbarItemID.filter,
             .flexibleSpace,
-            ToolbarItemID.scan,
             ToolbarItemID.progress,
-            ToolbarItemID.rubric,
+            ToolbarItemID.scan,
             ToolbarItemID.apply,
-            ToolbarItemID.apiKey,
         ]
     }
 
@@ -685,35 +940,26 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         case ToolbarItemID.open:
             item.label = "Open"
             item.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Open Folder")
+            item.toolTip = "Open a photo folder (⌘O)"
             item.target = self
-            item.action = #selector(toolbarOpenAction(_:))
+            item.action = #selector(openFolderAction(_:))
         case ToolbarItemID.filter:
-            item.label = "Filter"
+            item.label = "Show"
             item.view = filterControl
         case ToolbarItemID.scan:
-            item.label = "AI Cull"
-            item.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Run AI Cull")
             item.target = self
-            item.action = #selector(toolbarScanAction(_:))
+            item.action = #selector(toggleAICullAction(_:))
+            scanToolbarItem = item
+            updateScanToolbarItem()
         case ToolbarItemID.progress:
-            item.label = "Progress"
+            item.label = ""
             item.view = scanProgressIndicator
-        case ToolbarItemID.rubric:
-            item.label = "Rubric"
-            item.image = NSImage(systemSymbolName: "list.bullet.rectangle", accessibilityDescription: "Load Rubric")
-            item.toolTip = "Load Rubric JSON… (⌘⇧R)"
-            item.target = self
-            item.action = #selector(toolbarRubricAction(_:))
         case ToolbarItemID.apply:
-            item.label = "Apply Metadata"
-            item.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: "Apply Metadata")
+            item.label = "Apply"
+            item.image = NSImage(systemSymbolName: "square.and.arrow.down.on.square", accessibilityDescription: "Apply Outputs")
+            item.toolTip = "Write ratings and tags as XMP, Finder tags, or Photos ratings (⌘⇧A). You preview every change first."
             item.target = self
-            item.action = #selector(toolbarApplyAction(_:))
-        case ToolbarItemID.apiKey:
-            item.label = "API Settings"
-            item.image = NSImage(systemSymbolName: "key", accessibilityDescription: "Decisions API Settings")
-            item.target = self
-            item.action = #selector(toolbarAPIKeyAction(_:))
+            item.action = #selector(applyOutputsAction(_:))
         default:
             return nil
         }

@@ -15,7 +15,7 @@ final class ApplySheetController: NSViewController {
     private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     private var plannedOptions = ApplyOptions(dryRun: true)
     private var runningTask: Task<Void, Never>?
-    private var onCompletion: (@MainActor (String) -> Void)?
+    private var onCompletion: (@MainActor (String, Int) -> Void)?
 
     init(store: CullSessionStore) {
         self.store = store
@@ -82,7 +82,7 @@ final class ApplySheetController: NSViewController {
         ])
     }
 
-    func present(under window: NSWindow, completion: @escaping @MainActor (String) -> Void) {
+    func present(under window: NSWindow, completion: @escaping @MainActor (_ message: String, _ failedCount: Int) -> Void) {
         onCompletion = completion
         let panel = NSPanel(
             contentRect: view.frame,
@@ -119,6 +119,7 @@ final class ApplySheetController: NSViewController {
             self.progressIndicator.isHidden = true
             self.summaryLabel.stringValue = self.describe(summary)
             self.applyButton.isEnabled = summary.plannedCount > 0
+            self.applyButton.title = summary.plannedCount > 0 ? "Write \(summary.plannedCount) Changes" : "Nothing to Write"
         }
     }
 
@@ -136,8 +137,16 @@ final class ApplySheetController: NSViewController {
         let xmpCount = summary.actions.count { $0.kind == .writeXMPSidecar }
         let finderCount = summary.actions.count { $0.kind == .writeFinderTags }
         let photosCount = summary.actions.count { $0.kind == .writePhotoKitRating }
-        let prefix = summary.dryRun ? "Dry run" : "Applied"
-        return "\(prefix): \(xmpCount) XMP sidecars, \(finderCount) Finder tag operations, \(photosCount) Photos ratings, \(summary.skippedCount) skipped, \(summary.failedCount) failed."
+        var parts: [String] = []
+        if xmpCount > 0 { parts.append("\(xmpCount) XMP \(xmpCount == 1 ? "sidecar" : "sidecars")") }
+        if finderCount > 0 { parts.append("\(finderCount) Finder tag \(finderCount == 1 ? "update" : "updates")") }
+        if photosCount > 0 { parts.append("\(photosCount) Photos \(photosCount == 1 ? "rating" : "ratings")") }
+        if summary.skippedCount > 0 { parts.append("\(summary.skippedCount) skipped") }
+        if summary.failedCount > 0 { parts.append("\(summary.failedCount) failed") }
+        let detail = parts.isEmpty ? "no changes" : parts.joined(separator: ", ")
+        return summary.dryRun
+            ? "Will write \(detail). Original image data is never changed."
+            : "Wrote \(detail)."
     }
 
     @objc private func optionsChanged(_ sender: Any?) {
@@ -162,7 +171,7 @@ final class ApplySheetController: NSViewController {
             }
             let message = self.describe(summary)
             self.closeSheet()
-            self.onCompletion?(message)
+            self.onCompletion?(message, summary.failedCount)
         }
     }
 

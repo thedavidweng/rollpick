@@ -12,6 +12,13 @@ final class APIKeySheetController: NSViewController {
     private let deleteButton = NSButton(title: "Delete Keychain Key", target: nil, action: nil)
     private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     private var onChange: (@MainActor () -> Void)?
+    private let reasonLabel = NSTextField(wrappingLabelWithString: "")
+    /// Explains why the sheet opened, e.g. when AI Cull is waiting for a key.
+    var reason: String?
+
+    var isPresented: Bool {
+        panel != nil
+    }
 
     override func loadView() {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 330))
@@ -26,6 +33,10 @@ final class APIKeySheetController: NSViewController {
         let title = NSTextField(labelWithString: "Decisions API Settings")
         title.font = .systemFont(ofSize: 17, weight: .semibold)
         stack.addArrangedSubview(title)
+
+        reasonLabel.font = .systemFont(ofSize: 12)
+        reasonLabel.preferredMaxLayoutWidth = 400
+        stack.addArrangedSubview(reasonLabel)
 
         providerPopup.removeAllItems()
         providerPopup.addItems(withTitles: AppDecisionsProvider.allCases.map(\.title))
@@ -77,6 +88,8 @@ final class APIKeySheetController: NSViewController {
         endpointField.stringValue = APISettingsStore.endpointString(provider: provider) ?? ""
         modelField.stringValue = APISettingsStore.modelOverride(provider: provider) ?? ""
         updateStatus()
+        reasonLabel.stringValue = reason ?? ""
+        reasonLabel.isHidden = reason == nil
         let panel = NSPanel(
             contentRect: view.frame,
             styleMask: [.titled, .closable],
@@ -168,8 +181,8 @@ final class APIKeySheetController: NSViewController {
             }
             secureField.stringValue = ""
             updateStatus()
-            onChange?()
             closeSheet()
+            onChange?()
         } catch {
             presentInlineError("The key could not be saved to Keychain.")
         }

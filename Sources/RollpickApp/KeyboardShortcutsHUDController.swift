@@ -5,21 +5,22 @@ final class KeyboardShortcutsHUDController: NSViewController {
     private var panel: NSPanel?
 
     private let shortcuts: [(keys: String, action: String)] = [
-        ("P", "Mark selected photo as Pick"),
-        ("X", "Mark selected photo as Reject"),
-        ("U", "Mark selected photo as Review"),
-        ("1–5", "Set star rating"),
-        ("0", "Clear star rating"),
+        ("P / U / X", "Pick, Review, or Reject the selected photo"),
+        ("1–5 · 0", "Set or clear the star rating"),
+        ("B", "Keep this frame and reject the rest of its burst"),
+        ("⌘Z · ⇧⌘Z", "Undo or redo any mark, rating, or threshold change"),
+        ("← → ↑ ↓", "Move through the photo grid"),
+        ("Home · End", "Jump to the first or last photo"),
         ("Space", "Open or close Quick Look"),
-        ("⌘⏎", "Reveal selected photo in Finder"),
-        ("← / → / ↑ / ↓", "Move through the photo grid"),
-        ("⌘1–5", "Switch photo filters"),
+        ("⌘⏎", "Reveal the selected photo in Finder"),
+        ("⌘1–5", "Show All, Picks, Review, Rejects, or Bursts"),
         ("⌘O", "Open a photo folder"),
-        ("⌘R", "Scan with Gemini"),
-        ("⌘⇧A", "Apply XMP, Finder tags, and Photos outputs"),
-        ("⌘⇧R", "Load a custom rubric JSON"),
-        ("⌘⌥I", "Show or hide the inspector"),
-        ("?", "Show this shortcut guide"),
+        ("⌘R", "Run or stop AI Cull"),
+        ("⇧⌘A", "Preview and apply XMP, Finder tags, and Photos ratings"),
+        ("⇧⌘R", "Use a custom rubric JSON"),
+        ("⌘,", "Decisions API settings"),
+        ("⌥⌘I", "Show or hide the inspector"),
+        ("?", "Show this guide"),
     ]
 
     override func loadView() {
@@ -36,7 +37,7 @@ final class KeyboardShortcutsHUDController: NSViewController {
         title.font = .systemFont(ofSize: 20, weight: .semibold)
         stack.addArrangedSubview(title)
 
-        let subtitle = NSTextField(wrappingLabelWithString: "Fast triage without leaving the photo grid.")
+        let subtitle = NSTextField(wrappingLabelWithString: "Marking a photo moves to the next one. Turn this off in the Photo menu.")
         subtitle.font = .systemFont(ofSize: 12)
         subtitle.textColor = .secondaryLabelColor
         stack.addArrangedSubview(subtitle)

@@ -8,6 +8,7 @@ final class PhotoGridItem: NSCollectionViewItem {
     private var thumbnailCache: ThumbnailCache { .shared }
     private let imageContainer = NSView()
     private let photoImageView = NSImageView()
+    private let placeholderView = NSImageView()
     private let verdictPill = NSTextField(labelWithString: "")
     private let starsLabel = NSTextField(labelWithString: "")
     private let burstLabel = NSTextField(labelWithString: "")
@@ -34,6 +35,12 @@ final class PhotoGridItem: NSCollectionViewItem {
         photoImageView.translatesAutoresizingMaskIntoConstraints = false
         imageContainer.addSubview(photoImageView)
 
+        placeholderView.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 28, weight: .light))
+        placeholderView.contentTintColor = .tertiaryLabelColor
+        placeholderView.translatesAutoresizingMaskIntoConstraints = false
+        imageContainer.addSubview(placeholderView)
+
         captionBar.wantsLayer = true
         captionBar.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         captionBar.translatesAutoresizingMaskIntoConstraints = false
@@ -48,6 +55,11 @@ final class PhotoGridItem: NSCollectionViewItem {
         configureBadge(verdictPill)
         configureBadge(starsLabel)
         configureBadge(burstLabel)
+        for overlayBadge in [starsLabel, burstLabel] {
+            overlayBadge.textColor = .white
+            overlayBadge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        }
+        starsLabel.textColor = .systemYellow
         imageContainer.addSubview(verdictPill)
         imageContainer.addSubview(starsLabel)
         imageContainer.addSubview(burstLabel)
@@ -63,6 +75,9 @@ final class PhotoGridItem: NSCollectionViewItem {
             photoImageView.topAnchor.constraint(equalTo: imageContainer.topAnchor),
             photoImageView.bottomAnchor.constraint(equalTo: imageContainer.bottomAnchor),
 
+            placeholderView.centerXAnchor.constraint(equalTo: imageContainer.centerXAnchor),
+            placeholderView.centerYAnchor.constraint(equalTo: imageContainer.centerYAnchor, constant: -10),
+
             captionBar.leadingAnchor.constraint(equalTo: imageContainer.leadingAnchor),
             captionBar.trailingAnchor.constraint(equalTo: imageContainer.trailingAnchor),
             captionBar.bottomAnchor.constraint(equalTo: imageContainer.bottomAnchor),
@@ -74,17 +89,17 @@ final class PhotoGridItem: NSCollectionViewItem {
 
             verdictPill.leadingAnchor.constraint(equalTo: imageContainer.leadingAnchor, constant: 8),
             verdictPill.topAnchor.constraint(equalTo: imageContainer.topAnchor, constant: 8),
-            verdictPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 50),
+            verdictPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 54),
             verdictPill.heightAnchor.constraint(equalToConstant: 20),
 
             starsLabel.trailingAnchor.constraint(equalTo: imageContainer.trailingAnchor, constant: -8),
             starsLabel.topAnchor.constraint(equalTo: imageContainer.topAnchor, constant: 8),
-            starsLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            starsLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
             starsLabel.heightAnchor.constraint(equalToConstant: 20),
 
             burstLabel.leadingAnchor.constraint(equalTo: imageContainer.leadingAnchor, constant: 8),
             burstLabel.bottomAnchor.constraint(equalTo: captionBar.topAnchor, constant: -8),
-            burstLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
+            burstLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 58),
             burstLabel.heightAnchor.constraint(equalToConstant: 20),
         ])
     }
@@ -95,6 +110,7 @@ final class PhotoGridItem: NSCollectionViewItem {
         thumbnailTask = nil
         currentURL = nil
         photoImageView.image = nil
+        placeholderView.isHidden = false
         isSelected = false
     }
 
@@ -109,23 +125,40 @@ final class PhotoGridItem: NSCollectionViewItem {
         currentURL = url
         captionLabel.stringValue = row.asset.captureStem
 
+        var accessibilityParts = [row.asset.captureStem]
         if let evaluation = row.evaluation {
-            verdictPill.stringValue = evaluation.verdict.rawValue.uppercased()
+            verdictPill.isHidden = false
+            verdictPill.stringValue = "  \(evaluation.verdict.title)  "
             verdictPill.layer?.backgroundColor = color(for: evaluation.verdict).cgColor
-            starsLabel.isHidden = false
-            starsLabel.stringValue = evaluation.starRating > 0 ? "★\(evaluation.starRating)" : "★0"
+            verdictPill.textColor = evaluation.verdict == .reject ? .white : .black
+            verdictPill.toolTip = verdictTooltip(evaluation)
+            let rating = evaluation.starRating
+            starsLabel.isHidden = rating == 0
+            starsLabel.stringValue = " " + String(repeating: "★", count: rating) + " "
+            starsLabel.toolTip = "\(rating) of 5 stars · press 0–5 to change"
+            accessibilityParts.append(evaluation.verdict.title)
+            if rating > 0 {
+                accessibilityParts.append("\(rating) stars")
+            }
+            imageContainer.alphaValue = evaluation.verdict == .reject ? 0.55 : 1
         } else {
-            verdictPill.stringValue = "NEW"
-            verdictPill.layer?.backgroundColor = NSColor.systemGray.cgColor
+            verdictPill.isHidden = true
             starsLabel.isHidden = true
+            accessibilityParts.append("not culled yet")
+            imageContainer.alphaValue = 1
         }
 
         if let burstBadge = row.burstBadge {
-            burstLabel.stringValue = burstBadge
+            burstLabel.stringValue = "  \(burstBadge)  "
             burstLabel.isHidden = false
+            burstLabel.toolTip = row.evaluation?.isBurstChampion == true
+                ? "AI Cull chose this as the strongest frame of its burst."
+                : "One of several similar frames. Press B to keep this frame and reject the rest."
+            accessibilityParts.append(burstBadge)
         } else {
             burstLabel.isHidden = true
         }
+        view.setAccessibilityLabel(accessibilityParts.joined(separator: ", "))
 
         thumbnailTask?.cancel()
         thumbnailTask = Task { @MainActor [weak self, thumbnailCache] in
@@ -137,8 +170,21 @@ final class PhotoGridItem: NSCollectionViewItem {
                 return
             }
             self.photoImageView.image = image
+            self.placeholderView.isHidden = image != nil
         }
         updateSelectionAppearance()
+    }
+
+    private func verdictTooltip(_ evaluation: PhotoEvaluation) -> String {
+        let reasons = evaluation.rejectReasons.filter { $0 != "manual" }
+        if evaluation.gateResults.isEmpty && evaluation.scoreResults.isEmpty {
+            return "Marked by hand · press P, U, or X to change"
+        }
+        let score = String(format: "AI score %.2f", evaluation.weightedScore)
+        guard !reasons.isEmpty else {
+            return score
+        }
+        return "\(score) · " + reasons.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
     }
 
     private func configureBadge(_ label: NSTextField) {

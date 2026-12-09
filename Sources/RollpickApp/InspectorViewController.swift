@@ -94,6 +94,20 @@ enum AnswerBreakdownLoader {
     }
 }
 
+/// Lets the inspector register one undo step per drag instead of one per slider tick.
+@MainActor
+final class TrackingSlider: NSSlider {
+    var onTrackingBegan: (@MainActor () -> Void)?
+    private(set) var isTracking = false
+
+    override func mouseDown(with event: NSEvent) {
+        isTracking = true
+        onTrackingBegan?()
+        super.mouseDown(with: event)
+        isTracking = false
+    }
+}
+
 @MainActor
 final class InspectorViewController: NSViewController {
     private let store: CullSessionStore
@@ -101,18 +115,23 @@ final class InspectorViewController: NSViewController {
     private var selectedRow: PhotoGridRow?
     private var breakdown: PhotoAIBreakdown?
     private var breakdownTask: Task<Void, Never>?
-    private var staticViewCount = 0
+    private var showsAnswerDetail = false
+    private var showsThresholds = false
     private let scrollView = NSScrollView()
     private let contentStack = NSStackView()
-    private let countsLabel = NSTextField(labelWithString: "")
-    private let hardSlider = NSSlider()
-    private let pickSlider = NSSlider()
-    private let reviewSlider = NSSlider()
+    private let detailStack = NSStackView()
+    private let thresholdSection = NSStackView()
+    private let thresholdBody = NSStackView()
+    private let thresholdDisclosure = NSButton()
+    private let resetThresholdsButton = NSButton(title: "Reset to Rubric Defaults", target: nil, action: nil)
+    private let hardSlider = TrackingSlider()
+    private let pickSlider = TrackingSlider()
+    private let reviewSlider = TrackingSlider()
     private let hardValueLabel = NSTextField(labelWithString: "")
     private let pickValueLabel = NSTextField(labelWithString: "")
     private let reviewValueLabel = NSTextField(labelWithString: "")
 
-    var onThresholdsChanged: (@MainActor (Double, Double, Double) -> Void)?
+    var onKeepBestOfBurst: (@MainActor () -> Void)?
 
     init(store: CullSessionStore) {
         self.store = store
@@ -129,11 +148,19 @@ final class InspectorViewController: NSViewController {
 
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 12
+        contentStack.spacing = 16
         contentStack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let documentView = NSView()
+        detailStack.orientation = .vertical
+        detailStack.alignment = .leading
+        detailStack.spacing = 10
+        contentStack.addArrangedSubview(detailStack)
+        configureThresholdSection()
+        contentStack.addArrangedSubview(thresholdSection)
+
+        let documentView = FlippedView()
+        documentView.translatesAutoresizingMaskIntoConstraints = false
         documentView.addSubview(contentStack)
         scrollView.documentView = documentView
         scrollView.hasVerticalScroller = true
@@ -147,14 +174,17 @@ final class InspectorViewController: NSViewController {
             scrollView.topAnchor.constraint(equalTo: view.topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
+            documentView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            documentView.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
+            documentView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+
             contentStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor),
             contentStack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor),
             contentStack.topAnchor.constraint(equalTo: documentView.topAnchor),
             contentStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor),
-            contentStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+            detailStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -32),
+            thresholdSection.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -32),
         ])
-
-        rebuildStaticContent()
     }
 
     override func viewDidLoad() {
@@ -167,260 +197,311 @@ final class InspectorViewController: NSViewController {
     }
 
     func select(row: PhotoGridRow?) {
+        let isSamePhoto = row?.asset.captureStem == selectedRow?.asset.captureStem
         selectedRow = row
-        breakdown = nil
-        breakdownTask?.cancel()
-        if let row, let answerCache {
-            let cache = answerCache
-            breakdownTask = Task { @MainActor [weak self] in
-                guard let self else {
-                    return
-                }
-                let provider = APISettingsStore.provider
-                let loaded = await AnswerBreakdownLoader.load(
-                    asset: row.asset,
-                    rubric: self.store.rubric,
-                    cache: cache,
-                    apiVersion: APISettingsStore.cacheAPIVersion(provider: provider),
-                    model: APISettingsStore.effectiveModelOverride(
-                        provider: provider,
-                        rubricModel: self.store.rubric.model
-                    ) ?? self.store.rubric.model,
-                    maximumPixelSize: 1_600
-                )
-                guard !Task.isCancelled, self.selectedRow?.asset.captureStem == row.asset.captureStem else {
-                    return
-                }
-                self.breakdown = loaded
-                self.rebuildDetailSections()
-            }
+        if !isSamePhoto {
+            loadBreakdown(for: row)
         }
         rebuildDetailSections()
     }
 
     func refresh() {
-        countsLabel.stringValue = "\(store.evaluatedCount) evaluated · \(store.pickCount) picks · \(store.reviewCount) review · \(store.rejectCount) rejects · \(store.burstCount) bursts · \(store.burstFrameCount) burst frames"
-        syncSliders()
+        syncThresholds()
         rebuildDetailSections()
     }
 
-    private func rebuildStaticContent() {
-        contentStack.arrangedSubviews.forEach { view in
-            contentStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
+    private func loadBreakdown(for row: PhotoGridRow?) {
+        breakdown = nil
+        breakdownTask?.cancel()
+        guard let row, let answerCache, row.evaluation != nil else {
+            return
         }
-
-        let title = NSTextField(labelWithString: "Inspector")
-        title.font = .systemFont(ofSize: 18, weight: .semibold)
-        contentStack.addArrangedSubview(title)
-
-        countsLabel.font = .systemFont(ofSize: 11)
-        countsLabel.textColor = .secondaryLabelColor
-        countsLabel.lineBreakMode = .byWordWrapping
-        countsLabel.maximumNumberOfLines = 0
-        contentStack.addArrangedSubview(countsLabel)
-        contentStack.addArrangedSubview(makeSeparator())
-
-        contentStack.addArrangedSubview(sectionTitle("Live Thresholds · 0 API calls"))
-        addSliderRow(
-            title: "Hard reject gate",
-            slider: hardSlider,
-            valueLabel: hardValueLabel,
-            minimum: 0,
-            maximum: 1,
-            action: #selector(thresholdSliderChanged(_:))
-        )
-        addSliderRow(
-            title: "Pick minimum score",
-            slider: pickSlider,
-            valueLabel: pickValueLabel,
-            minimum: 0,
-            maximum: 1,
-            action: #selector(thresholdSliderChanged(_:))
-        )
-        addSliderRow(
-            title: "Review minimum score",
-            slider: reviewSlider,
-            valueLabel: reviewValueLabel,
-            minimum: 0,
-            maximum: 1,
-            action: #selector(thresholdSliderChanged(_:))
-        )
-
-        let resetButton = NSButton(title: "Reset Thresholds", target: self, action: #selector(resetThresholds(_:)))
-        resetButton.bezelStyle = .rounded
-        contentStack.addArrangedSubview(resetButton)
-        contentStack.addArrangedSubview(makeSeparator())
-        staticViewCount = contentStack.arrangedSubviews.count
+        let cache = answerCache
+        breakdownTask = Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+            let provider = APISettingsStore.provider
+            let loaded = await AnswerBreakdownLoader.load(
+                asset: row.asset,
+                rubric: self.store.rubric,
+                cache: cache,
+                apiVersion: APISettingsStore.cacheAPIVersion(provider: provider),
+                model: APISettingsStore.effectiveModelOverride(
+                    provider: provider,
+                    rubricModel: self.store.rubric.model
+                ) ?? self.store.rubric.model,
+                maximumPixelSize: 1_600
+            )
+            guard !Task.isCancelled, self.selectedRow?.asset.captureStem == row.asset.captureStem else {
+                return
+            }
+            self.breakdown = loaded
+            if self.showsAnswerDetail {
+                self.rebuildDetailSections()
+            }
+        }
     }
 
     private func rebuildDetailSections() {
-        while contentStack.arrangedSubviews.count > staticViewCount {
-            let view = contentStack.arrangedSubviews[staticViewCount]
-            contentStack.removeArrangedSubview(view)
+        detailStack.arrangedSubviews.forEach { view in
+            detailStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
 
         guard let row = selectedRow else {
-            let label = bodyLabel("Select a photo to inspect metadata and AI reasoning.")
-            contentStack.addArrangedSubview(label)
+            guard store.rootURL == nil || !store.assets.isEmpty else {
+                return
+            }
+            detailStack.addArrangedSubview(sectionTitle(store.rootURL == nil ? "No Folder Open" : "No Photo Selected"))
+            detailStack.addArrangedSubview(secondaryLabel(
+                store.rootURL == nil
+                    ? "Open or drop a photo folder to see each photo’s details and AI scores here."
+                    : "Select a photo to see its details and AI scores."
+            ))
             return
         }
 
-        contentStack.addArrangedSubview(sectionTitle("Photo"))
-        contentStack.addArrangedSubview(bodyLabel(row.asset.captureStem, bold: true))
-        contentStack.addArrangedSubview(metadataRow("Camera", row.asset.cameraModel ?? "Unknown"))
-        contentStack.addArrangedSubview(metadataRow("Lens", row.asset.lensModel ?? "Unknown"))
-        contentStack.addArrangedSubview(metadataRow("Captured", formatted(date: row.asset.captureDate)))
-        let pairing = pairingDescription(for: row.asset)
-        contentStack.addArrangedSubview(metadataRow("Files", pairing))
+        let title = NSTextField(labelWithString: row.asset.captureStem)
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.lineBreakMode = .byTruncatingMiddle
+        title.toolTip = row.asset.primaryFileURL.lastPathComponent
+        detailStack.addArrangedSubview(title)
+        detailStack.addArrangedSubview(decisionControl(for: row))
+        detailStack.addArrangedSubview(ratingControl(for: row))
+        if row.burstGroupID != nil, store.count(forBurstOf: row) > 1 {
+            let keepButton = NSButton(title: "Keep This Frame, Reject Rest of Burst", target: self, action: #selector(keepBestOfBurst(_:)))
+            keepButton.bezelStyle = .rounded
+            keepButton.toolTip = "Press B in the grid · ⌘Z to undo"
+            detailStack.addArrangedSubview(keepButton)
+        }
+        detailStack.setCustomSpacing(16, after: detailStack.arrangedSubviews.last ?? title)
+
+        detailStack.addArrangedSubview(sectionTitle("Photo"))
+        detailStack.addArrangedSubview(metadataRow("Camera", row.asset.cameraModel ?? "Unknown"))
+        detailStack.addArrangedSubview(metadataRow("Lens", row.asset.lensModel ?? "Unknown"))
+        detailStack.addArrangedSubview(metadataRow("Captured", formatted(date: row.asset.captureDate)))
+        detailStack.addArrangedSubview(metadataRow("Files", pairingDescription(for: row.asset)))
         if let burst = row.burstBadge {
-            contentStack.addArrangedSubview(metadataRow("Burst", burst))
+            detailStack.addArrangedSubview(metadataRow("Burst", burst))
         }
-        contentStack.addArrangedSubview(makeSeparator())
+        detailStack.setCustomSpacing(16, after: detailStack.arrangedSubviews.last ?? title)
 
-        guard let evaluation = row.evaluation else {
-            contentStack.addArrangedSubview(sectionTitle("AI Breakdown"))
-            contentStack.addArrangedSubview(bodyLabel("Run Scan with Gemini to evaluate this photo."))
+        detailStack.addArrangedSubview(sectionTitle("AI Scores"))
+        guard let evaluation = row.evaluation, !(evaluation.gateResults.isEmpty && evaluation.scoreResults.isEmpty) else {
+            detailStack.addArrangedSubview(secondaryLabel(
+                row.evaluation == nil
+                    ? "Not scored yet. Run AI Cull (⌘R) to check eyes, focus, exposure, and composition."
+                    : "Marked by hand. Run AI Cull (⌘R) to add AI scores; your mark is kept."
+            ))
             return
         }
 
-        contentStack.addArrangedSubview(sectionTitle("AI Breakdown"))
-        contentStack.addArrangedSubview(metadataRow("Verdict", evaluation.verdict.rawValue.uppercased()))
-        contentStack.addArrangedSubview(metadataRow("Stars", evaluation.starRating > 0 ? "★\(evaluation.starRating)" : "None"))
-        contentStack.addArrangedSubview(scoreBar(title: "Weighted total", value: evaluation.weightedScore, confidence: nil))
-
-        contentStack.addArrangedSubview(sectionTitle("Hard Gates"))
-        if evaluation.gateResults.isEmpty {
-            contentStack.addArrangedSubview(bodyLabel("No hard-gate answers are attached to this evaluation."))
-        } else {
-            for gate in store.rubric.hardGates {
-                guard let value = evaluation.gateResults[gate.id] else {
-                    continue
-                }
-                let confidence = breakdown?.gates.first(where: { $0.id == gate.id })?.confidence
-                contentStack.addArrangedSubview(scoreBar(title: gate.id, value: value, confidence: confidence, qualityWeight: gate.qualityWeight))
-            }
+        detailStack.addArrangedSubview(scoreBar(title: "Overall", value: evaluation.weightedScore, confidence: nil))
+        let flagged = evaluation.rejectReasons.filter { $0 != "manual" }
+        if !flagged.isEmpty {
+            let reasons = flagged.map(humanized).joined(separator: ", ")
+            let label = secondaryLabel("Flagged: \(reasons)")
+            label.textColor = .systemRed
+            detailStack.addArrangedSubview(label)
         }
 
-        contentStack.addArrangedSubview(sectionTitle("Aesthetic Scores"))
-        if evaluation.scoreResults.isEmpty {
-            contentStack.addArrangedSubview(bodyLabel("No score answers are attached to this evaluation."))
-        } else {
-            for score in store.rubric.aestheticScores {
-                guard let value = evaluation.scoreResults[score.id] else {
-                    continue
-                }
-                let confidence = breakdown?.scores.first(where: { $0.id == score.id })?.confidence
-                contentStack.addArrangedSubview(scoreBar(title: score.id, value: value, confidence: confidence))
-            }
+        let answerCount = evaluation.gateResults.count + evaluation.scoreResults.count
+        detailStack.addArrangedSubview(disclosureRow(
+            title: showsAnswerDetail ? "Hide \(answerCount) answers" : "Show all \(answerCount) answers",
+            isExpanded: showsAnswerDetail,
+            action: #selector(toggleAnswerDetail(_:))
+        ))
+        guard showsAnswerDetail else {
+            return
         }
 
+        detailStack.addArrangedSubview(subsectionTitle("Hard gates · chance of a problem"))
+        for gate in store.rubric.hardGates {
+            guard let value = evaluation.gateResults[gate.id] else {
+                continue
+            }
+            let confidence = breakdown?.gates.first(where: { $0.id == gate.id })?.confidence
+            detailStack.addArrangedSubview(scoreBar(title: gate.id, value: value, confidence: confidence, isGate: true))
+        }
+        detailStack.addArrangedSubview(subsectionTitle("Aesthetic scores"))
+        for score in store.rubric.aestheticScores {
+            guard let value = evaluation.scoreResults[score.id] else {
+                continue
+            }
+            let confidence = breakdown?.scores.first(where: { $0.id == score.id })?.confidence
+            detailStack.addArrangedSubview(scoreBar(title: score.id, value: value, confidence: confidence))
+        }
         if breakdown == nil, answerCache != nil {
-            contentStack.addArrangedSubview(bodyLabel("Loading per-question confidence…"))
-        } else if breakdown == nil {
-            contentStack.addArrangedSubview(bodyLabel("Confidence detail unavailable until the answer cache is initialized."))
+            detailStack.addArrangedSubview(secondaryLabel("Loading confidence…"))
         }
     }
 
-    private func addSliderRow(
-        title: String,
-        slider: NSSlider,
-        valueLabel: NSTextField,
-        minimum: Double,
-        maximum: Double,
-        action: Selector
-    ) {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.spacing = 8
-        let label = bodyLabel(title)
-        label.widthAnchor.constraint(equalToConstant: 126).isActive = true
-        slider.minValue = minimum
-        slider.maxValue = maximum
+    private func decisionControl(for row: PhotoGridRow) -> NSView {
+        let control = NSSegmentedControl(
+            labels: CullVerdict.allOrdered.map(\.title),
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(decisionChanged(_:))
+        )
+        for (index, verdict) in CullVerdict.allOrdered.enumerated() {
+            control.setToolTip("\(verdict.title) (\(verdict.shortcut))", forSegment: index)
+            control.setWidth(78, forSegment: index)
+        }
+        control.selectedSegment = row.evaluation.flatMap { CullVerdict.allOrdered.firstIndex(of: $0.verdict) } ?? -1
+        control.setAccessibilityLabel("Decision")
+        return control
+    }
+
+    private func ratingControl(for row: PhotoGridRow) -> NSView {
+        let indicator = NSLevelIndicator()
+        indicator.levelIndicatorStyle = .rating
+        indicator.minValue = 0
+        indicator.maxValue = 5
+        indicator.isEditable = true
+        indicator.integerValue = row.evaluation?.starRating ?? 0
+        indicator.target = self
+        indicator.action = #selector(ratingChanged(_:))
+        indicator.toolTip = "Click a star or press 1–5 · 0 clears"
+        indicator.setAccessibilityLabel("Star rating")
+        let label = secondaryLabel("Rating")
+        label.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        let stack = NSStackView(views: [label, indicator])
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        return stack
+    }
+
+    private func configureThresholdSection() {
+        thresholdSection.orientation = .vertical
+        thresholdSection.alignment = .leading
+        thresholdSection.spacing = 10
+
+        thresholdDisclosure.bezelStyle = .disclosure
+        thresholdDisclosure.setButtonType(.pushOnPushOff)
+        thresholdDisclosure.title = ""
+        thresholdDisclosure.target = self
+        thresholdDisclosure.action = #selector(toggleThresholds(_:))
+        thresholdDisclosure.setAccessibilityLabel("Thresholds")
+        let header = NSStackView(views: [thresholdDisclosure, clickableTitle("Thresholds", action: #selector(toggleThresholds(_:)))])
+        header.orientation = .horizontal
+        header.spacing = 4
+        thresholdSection.addArrangedSubview(makeSeparator())
+        thresholdSection.addArrangedSubview(header)
+
+        thresholdBody.orientation = .vertical
+        thresholdBody.alignment = .leading
+        thresholdBody.spacing = 8
+        thresholdBody.addArrangedSubview(secondaryLabel("Re-sorts photos instantly from saved AI answers. No new API calls."))
+        addSliderRow(
+            title: "Reject at",
+            tooltip: "A photo is rejected when any hard gate (closed eyes, blur, …) is at least this likely.",
+            slider: hardSlider,
+            valueLabel: hardValueLabel
+        )
+        addSliderRow(
+            title: "Pick at",
+            tooltip: "Photos with an overall score at or above this become picks.",
+            slider: pickSlider,
+            valueLabel: pickValueLabel
+        )
+        addSliderRow(
+            title: "Review at",
+            tooltip: "Photos scoring between this and the pick score go to Review; lower scores are rejected.",
+            slider: reviewSlider,
+            valueLabel: reviewValueLabel
+        )
+        resetThresholdsButton.bezelStyle = .rounded
+        resetThresholdsButton.controlSize = .small
+        resetThresholdsButton.target = self
+        resetThresholdsButton.action = #selector(resetThresholds(_:))
+        thresholdBody.addArrangedSubview(resetThresholdsButton)
+        thresholdSection.addArrangedSubview(thresholdBody)
+    }
+
+    private func addSliderRow(title: String, tooltip: String, slider: TrackingSlider, valueLabel: NSTextField) {
+        let label = secondaryLabel(title)
+        label.toolTip = tooltip
+        label.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        slider.minValue = 0
+        slider.maxValue = 1
         slider.isContinuous = true
         slider.target = self
-        slider.action = action
-        slider.translatesAutoresizingMaskIntoConstraints = false
-        slider.widthAnchor.constraint(equalToConstant: 100).isActive = true
+        slider.action = #selector(thresholdSliderChanged(_:))
+        slider.toolTip = tooltip
+        slider.setAccessibilityLabel(title)
+        slider.onTrackingBegan = { [weak self] in
+            self?.store.registerThresholdUndoPoint()
+        }
+        slider.widthAnchor.constraint(equalToConstant: 150).isActive = true
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         valueLabel.alignment = .right
-        valueLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        row.addArrangedSubview(label)
-        row.addArrangedSubview(slider)
-        row.addArrangedSubview(valueLabel)
-        contentStack.addArrangedSubview(row)
+        valueLabel.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        let row = NSStackView(views: [label, slider, valueLabel])
+        row.orientation = .horizontal
+        row.spacing = 8
+        thresholdBody.addArrangedSubview(row)
     }
 
-    private func scoreBar(title: String, value: Double, confidence: Double?, qualityWeight: Double? = nil) -> NSView {
-        let row = NSStackView()
-        row.orientation = .vertical
-        row.alignment = .leading
-        row.spacing = 3
-
-        let header = NSStackView()
+    private func scoreBar(title: String, value: Double, confidence: Double?, isGate: Bool = false) -> NSView {
+        let label = secondaryLabel(humanized(title))
+        label.textColor = .labelColor
+        let valueText = String(format: isGate ? "%.0f%%" : "%.2f", isGate ? value * 100 : value)
+        let number = secondaryLabel(valueText)
+        number.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        number.alignment = .right
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let header = NSStackView(views: [label, spacer, number])
         header.orientation = .horizontal
-        header.spacing = 8
-        let label = bodyLabel(title.replacingOccurrences(of: "_", with: " "))
-        let valueText = qualityWeight == nil ? String(format: "%0.2f", value) : String(format: "P %0.2f", value)
-        let confidenceText = confidence.map { String(format: " · confidence %0.2f", $0) } ?? " · confidence —"
-        let number = bodyLabel(valueText + confidenceText)
-        number.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        number.textColor = .secondaryLabelColor
-        header.addArrangedSubview(label)
-        header.addArrangedSubview(number)
+        header.spacing = 6
 
-        let bars = NSStackView()
-        bars.orientation = .horizontal
-        bars.spacing = 8
         let bar = NSProgressIndicator()
         bar.isIndeterminate = false
         bar.minValue = 0
         bar.maxValue = 1
         bar.doubleValue = min(1, max(0, value))
         bar.controlSize = .small
-        bar.widthAnchor.constraint(equalToConstant: 118).isActive = true
-        bar.toolTip = qualityWeight == nil ? "Answer value" : "Hard-gate probability"
+        bar.toolTip = confidence.map { String(format: "Model confidence %.0f%%", $0 * 100) }
+        let row = NSStackView(views: [header, bar])
+        row.orientation = .vertical
+        row.alignment = .leading
+        row.spacing = 3
+        header.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
+        bar.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
+        row.setAccessibilityElement(true)
+        row.setAccessibilityLabel("\(humanized(title)) \(valueText)")
+        let container = NSStackView(views: [row])
+        row.widthAnchor.constraint(equalToConstant: 270).isActive = true
+        return container
+    }
 
-        let confidenceBar = NSProgressIndicator()
-        confidenceBar.isIndeterminate = false
-        confidenceBar.minValue = 0
-        confidenceBar.maxValue = 1
-        confidenceBar.doubleValue = min(1, max(0, confidence ?? 0))
-        confidenceBar.controlSize = .small
-        confidenceBar.widthAnchor.constraint(equalToConstant: 86).isActive = true
-        confidenceBar.toolTip = "Confidence"
-        confidenceBar.isHidden = confidence == nil
+    private func disclosureRow(title: String, isExpanded: Bool, action: Selector) -> NSView {
+        let button = NSButton(title: title, target: self, action: action)
+        button.isBordered = false
+        button.contentTintColor = .controlAccentColor
+        button.image = NSImage(systemSymbolName: isExpanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.font = .systemFont(ofSize: 11)
+        return button
+    }
 
-        bars.addArrangedSubview(bar)
-        bars.addArrangedSubview(confidenceBar)
-        row.addArrangedSubview(header)
-        row.addArrangedSubview(bars)
-
-        if let qualityWeight, qualityWeight > 0 {
-            let continuousValue = min(1, max(0, 1 - value))
-            let qualityLabel = bodyLabel(
-                String(format: "quality weight %0.2f · continuous 1−P %0.2f", qualityWeight, continuousValue)
-            )
-            qualityLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-            qualityLabel.textColor = .secondaryLabelColor
-            row.addArrangedSubview(qualityLabel)
-        }
-        return row
+    private func clickableTitle(_ title: String, action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.isBordered = false
+        button.font = .systemFont(ofSize: 13, weight: .semibold)
+        return button
     }
 
     private func metadataRow(_ title: String, _ value: String) -> NSView {
-        let row = NSStackView()
+        let label = secondaryLabel(title)
+        label.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        let valueLabel = secondaryLabel(value)
+        valueLabel.textColor = .labelColor
+        let row = NSStackView(views: [label, valueLabel])
         row.orientation = .horizontal
+        row.alignment = .firstBaseline
         row.spacing = 8
-        let label = bodyLabel(title)
-        label.textColor = .secondaryLabelColor
-        label.widthAnchor.constraint(equalToConstant: 70).isActive = true
-        let valueLabel = bodyLabel(value)
-        valueLabel.lineBreakMode = .byWordWrapping
-        valueLabel.maximumNumberOfLines = 0
-        row.addArrangedSubview(label)
-        row.addArrangedSubview(valueLabel)
         return row
     }
 
@@ -430,11 +511,18 @@ final class InspectorViewController: NSViewController {
         return label
     }
 
-    private func bodyLabel(_ text: String, bold: Bool = false) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = bold ? .systemFont(ofSize: 12, weight: .semibold) : .systemFont(ofSize: 11)
-        label.lineBreakMode = .byWordWrapping
-        label.maximumNumberOfLines = 0
+    private func subsectionTitle(_ title: String) -> NSTextField {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        return label
+    }
+
+    private func secondaryLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        label.preferredMaxLayoutWidth = 270
         return label
     }
 
@@ -442,11 +530,18 @@ final class InspectorViewController: NSViewController {
         let separator = NSBox()
         separator.boxType = .separator
         separator.translatesAutoresizingMaskIntoConstraints = false
-        separator.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        separator.widthAnchor.constraint(equalToConstant: 270).isActive = true
         return separator
     }
 
-    private func syncSliders() {
+    private func syncThresholds() {
+        thresholdSection.isHidden = !store.hasAIReport
+        thresholdDisclosure.state = showsThresholds ? .on : .off
+        thresholdBody.isHidden = !showsThresholds
+        resetThresholdsButton.isEnabled = !store.thresholdsMatchRubric
+        guard !hardSlider.isTracking, !pickSlider.isTracking, !reviewSlider.isTracking else {
+            return
+        }
         hardSlider.doubleValue = store.thresholds.hardRejectThreshold
         pickSlider.doubleValue = store.thresholds.pickMinScore
         reviewSlider.doubleValue = store.thresholds.reviewMinScore
@@ -454,19 +549,56 @@ final class InspectorViewController: NSViewController {
     }
 
     private func updateSliderLabels() {
-        hardValueLabel.stringValue = String(format: "%0.2f", hardSlider.doubleValue)
-        pickValueLabel.stringValue = String(format: "%0.2f", pickSlider.doubleValue)
-        reviewValueLabel.stringValue = String(format: "%0.2f", reviewSlider.doubleValue)
+        hardValueLabel.stringValue = String(format: "%.0f%%", hardSlider.doubleValue * 100)
+        pickValueLabel.stringValue = String(format: "%.2f", pickSlider.doubleValue)
+        reviewValueLabel.stringValue = String(format: "%.2f", reviewSlider.doubleValue)
     }
 
-    @objc private func thresholdSliderChanged(_ sender: NSSlider) {
+    private func humanized(_ id: String) -> String {
+        let words = id.replacingOccurrences(of: "_", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    @objc private func decisionChanged(_ sender: NSSegmentedControl) {
+        guard let row = selectedRow, CullVerdict.allOrdered.indices.contains(sender.selectedSegment) else {
+            return
+        }
+        store.setVerdict(CullVerdict.allOrdered[sender.selectedSegment], for: row.asset.captureStem)
+    }
+
+    @objc private func ratingChanged(_ sender: NSLevelIndicator) {
+        guard let row = selectedRow else {
+            return
+        }
+        store.setStarRating(sender.integerValue, for: row.asset.captureStem)
+    }
+
+    @objc private func keepBestOfBurst(_ sender: Any?) {
+        onKeepBestOfBurst?()
+    }
+
+    @objc private func toggleAnswerDetail(_ sender: Any?) {
+        showsAnswerDetail.toggle()
+        rebuildDetailSections()
+    }
+
+    @objc private func toggleThresholds(_ sender: Any?) {
+        showsThresholds.toggle()
+        syncThresholds()
+    }
+
+    @objc private func thresholdSliderChanged(_ sender: TrackingSlider) {
         updateSliderLabels()
-        onThresholdsChanged?(hardSlider.doubleValue, pickSlider.doubleValue, reviewSlider.doubleValue)
+        store.updateThresholds(
+            hardReject: hardSlider.doubleValue,
+            pick: pickSlider.doubleValue,
+            review: reviewSlider.doubleValue,
+            registersUndo: !sender.isTracking
+        )
     }
 
     @objc private func resetThresholds(_ sender: Any?) {
         store.resetThresholds()
-        syncSliders()
     }
 
     private func formatted(date: Date?) -> String {
@@ -485,5 +617,23 @@ final class InspectorViewController: NSViewController {
             parts.append("+\(asset.pairedJPEGFileURLs.count) JPEG")
         }
         return parts.joined(separator: " ")
+    }
+}
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool {
+        true
+    }
+}
+
+extension CullVerdict {
+    static let allOrdered: [CullVerdict] = [.pick, .review, .reject]
+
+    var shortcut: String {
+        switch self {
+        case .pick: "P"
+        case .review: "U"
+        case .reject: "X"
+        }
     }
 }

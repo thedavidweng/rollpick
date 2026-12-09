@@ -4,7 +4,7 @@ import RollpickCore
 
 struct ActiveRubricResolution: Sendable {
     let rubric: RubricConfig
-    let displayName: String
+    let customPath: String?
     let notice: String?
 }
 
@@ -40,7 +40,7 @@ enum RubricSettingsStore {
         guard let storedPath = customRubricPath else {
             return ActiveRubricResolution(
                 rubric: defaultRubric,
-                displayName: displayName(fileName: nil, version: defaultRubric.version),
+                customPath: nil,
                 notice: nil
             )
         }
@@ -49,13 +49,13 @@ enum RubricSettingsStore {
             let rubric = try RubricLoader.load(url: url)
             return ActiveRubricResolution(
                 rubric: rubric,
-                displayName: displayName(fileName: url.lastPathComponent, version: rubric.version),
+                customPath: url.path,
                 notice: nil
             )
         } catch {
             return ActiveRubricResolution(
                 rubric: defaultRubric,
-                displayName: displayName(fileName: nil, version: defaultRubric.version),
+                customPath: nil,
                 notice: "Custom rubric “\(url.lastPathComponent)” could not be loaded; using the default rubric."
             )
         }

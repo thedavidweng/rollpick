@@ -7,6 +7,7 @@ final class StatusBarView: NSView {
     private let noticeLabel = NSTextField(labelWithString: "")
     private let rightLabel = NSTextField(labelWithString: "")
     private var noticeTask: Task<Void, Never>?
+    private var hint = ""
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -68,16 +69,38 @@ final class StatusBarView: NSView {
         rightLabel.stringValue = text
     }
 
+    /// The hint names the most useful next step and shows whenever no notice is on screen.
+    func setHint(_ text: String) {
+        hint = text
+        if noticeTask == nil {
+            showHint()
+        }
+    }
+
     func showNotice(_ message: String) {
         noticeTask?.cancel()
         noticeLabel.stringValue = message
+        noticeLabel.textColor = .labelColor
+        noticeLabel.toolTip = message
+        NSAccessibility.post(
+            element: noticeLabel,
+            notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue]
+        )
         noticeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(6))
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, let self else {
                 return
             }
-            self?.noticeLabel.stringValue = ""
+            self.noticeTask = nil
+            self.showHint()
         }
+    }
+
+    private func showHint() {
+        noticeLabel.stringValue = hint
+        noticeLabel.textColor = .secondaryLabelColor
+        noticeLabel.toolTip = nil
     }
 
     private func configureLabel(_ label: NSTextField, alignment: NSTextAlignment) {

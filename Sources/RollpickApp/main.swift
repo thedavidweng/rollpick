@@ -72,6 +72,53 @@ if arguments.contains("--smoke-check") {
                 throw SmokeCheckError.storeInvariantFailed
             }
             _ = ThumbnailCache()
+
+            let undoManager = UndoManager()
+            undoManager.groupsByEvent = false
+            let burstRoot = URL(fileURLWithPath: "/tmp/rollpick-smoke-burst", isDirectory: true)
+            let burstAssets = ["a", "b", "c"].map { stem in
+                LogicalAsset(
+                    captureStem: stem,
+                    primaryFileURL: burstRoot.appendingPathComponent("\(stem).jpg"),
+                    burstGroupID: stem == "c" ? nil : "burst-1",
+                    fileSizeBytes: 0
+                )
+            }
+            let burstStore = CullSessionStore(rubric: rubric, customRubricPath: RubricSettingsStore.customRubricPath)
+            burstStore.undoManager = undoManager
+            burstStore.loadFolder(rootURL: burstRoot, assets: burstAssets)
+            func undoable(_ change: () -> Void) {
+                undoManager.beginUndoGrouping()
+                change()
+                undoManager.endUndoGrouping()
+            }
+            undoable { burstStore.setVerdict(.review, for: "a") }
+            var keepResult = CullSessionStore.BurstKeepResult.notInBurst
+            undoable { keepResult = burstStore.keepBestOfBurst("a") }
+            guard keepResult == .kept(rejectedCount: 1),
+                burstStore.evaluation(for: "a")?.verdict == .pick,
+                burstStore.evaluation(for: "b")?.verdict == .reject,
+                burstStore.evaluation(for: "c") == nil,
+                burstStore.keepBestOfBurst("c") == .notInBurst
+            else {
+                throw SmokeCheckError.storeInvariantFailed
+            }
+            undoManager.undo()
+            guard burstStore.evaluation(for: "a")?.verdict == .review, burstStore.evaluation(for: "b") == nil else {
+                throw SmokeCheckError.storeInvariantFailed
+            }
+            undoManager.redo()
+            guard burstStore.evaluation(for: "b")?.verdict == .reject else {
+                throw SmokeCheckError.storeInvariantFailed
+            }
+            undoable { burstStore.replaceRubric(rubric, customPath: "/tmp/other-rubric.json") }
+            guard burstStore.evaluatedCount == 0 else {
+                throw SmokeCheckError.storeInvariantFailed
+            }
+            undoManager.undo()
+            guard burstStore.customRubricPath == RubricSettingsStore.customRubricPath, burstStore.evaluation(for: "a")?.verdict == .pick else {
+                throw SmokeCheckError.storeInvariantFailed
+            }
         }
         print("RollpickApp smoke-check ok: \(rubric.hardGates.count) gates, \(rubric.aestheticScores.count) score dimensions")
         exit(0)
