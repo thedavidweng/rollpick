@@ -13,6 +13,7 @@ struct ContractTests {
         #expect(rubric.hardGates.count == 5)
         #expect(rubric.aestheticScores.count == 4)
         #expect(rubric.hardGates.allSatisfy { $0.threshold < 0.99 })
+        #expect(rubric.hardGates.map(\.qualityWeight) == [0.22, 0.18, 0.08, 0.18, 0.08])
         #expect(rubric.aestheticScores.allSatisfy { $0.levels.map(\.score) == [0, 1, 2, 3, 4] })
         #expect(rubric.burstComparison.minimumFrames == 2)
         #expect(rubric.burstComparison.maximumFrames == 6)
@@ -40,6 +41,40 @@ struct ContractTests {
         try assertInvalidThreshold(field: "pickMinScore", value: 3.2)
         try assertInvalidThreshold(field: "reviewMinScore", value: -0.1)
         try assertInvalidStarCutoff(key: "4", value: 1.2)
+    }
+
+    @Test func rubricWithoutQualityWeightDecodesAsNil() throws {
+        var object = try defaultRubricObject()
+        let hardGates = try #require(object["hardGates"] as? [[String: Any]])
+        object["hardGates"] = hardGates.map { gate in
+            var gate = gate
+            gate.removeValue(forKey: "qualityWeight")
+            return gate
+        }
+
+        let rubric = try RubricLoader.load(data: JSONSerialization.data(withJSONObject: object))
+
+        #expect(rubric.hardGates.allSatisfy { $0.qualityWeight == nil })
+    }
+
+    @Test func rubricLoaderRejectsNegativeNoulQualityWeight() throws {
+        var object = try defaultRubricObject()
+        var hardGates = try #require(object["hardGates"] as? [[String: Any]])
+        var gate = try #require(hardGates.first)
+        gate["qualityWeight"] = -0.1
+        hardGates[0] = gate
+        object["hardGates"] = hardGates
+        let data = try JSONSerialization.data(withJSONObject: object)
+
+        do {
+            _ = try RubricLoader.load(data: data)
+            Issue.record("negative qualityWeight must be rejected")
+        } catch let error as RubricLoaderError {
+            guard case .invalidNoulQualityWeight("eyes_closed") = error else {
+                Issue.record("unexpected rubric loader error: \(error)")
+                return
+            }
+        }
     }
 
     private func assertInvalidThreshold(field: String, value: Double) throws {

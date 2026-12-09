@@ -21,6 +21,8 @@ public struct DecisionEvaluator: Sendable {
         var gateConfidences: [String: Double] = [:]
         var scoreResults: [String: Double] = [:]
         var missingRequiredAnswer = false
+        var weightedTotal = 0.0
+        var weightSum = 0.0
 
         for gate in rubric.hardGates {
             guard let answer = answers[gate.id], case let .noul(noul, confidence) = answer else {
@@ -29,10 +31,12 @@ public struct DecisionEvaluator: Sendable {
             }
             gateResults[gate.id] = noul
             gateConfidences[gate.id] = confidence
+            if let qualityWeight = gate.qualityWeight, qualityWeight > 0 {
+                weightedTotal += (1.0 - noul) * qualityWeight
+                weightSum += qualityWeight
+            }
         }
 
-        var weightedTotal = 0.0
-        var weightSum = 0.0
         for scoreQuestion in rubric.aestheticScores {
             guard let answer = answers[scoreQuestion.id],
                 case let .score(rawScore, _, _, _) = answer

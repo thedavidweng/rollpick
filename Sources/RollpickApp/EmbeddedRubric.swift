@@ -19,7 +19,8 @@ enum EmbeddedRubric {
         "true_description": "The primary subject's eyes are fully closed, nearly closed, hidden by hair or motion, or turned away enough that the frame feels like a missed portrait moment. Blinking during a pose counts as true.",
         "false_description": "The primary subject's eyes are visible and appropriately open, the subject is not human, eyes are not relevant to the image, or any occlusion is clearly intentional and aesthetically successful."
       },
-      "threshold": 0.82
+      "threshold": 0.82,
+      "qualityWeight": 0.22
     },
     {
       "id": "unintended_blur",
@@ -28,7 +29,8 @@ enum EmbeddedRubric {
         "true_description": "Important facial features, the primary subject, or the key detail lacks crisp edges because of missed focus, shake, subject motion, heavy noise reduction, or a defective capture. Intentional background blur is not a defect.",
         "false_description": "The main subject is acceptably sharp for the photograph's intent, or blur is clearly intentional panning, motion design, shallow depth of field, atmospheric softness, or an artistic effect that does not harm the key subject."
       },
-      "threshold": 0.78
+      "threshold": 0.78,
+      "qualityWeight": 0.18
     },
     {
       "id": "edge_distraction",
@@ -37,7 +39,8 @@ enum EmbeddedRubric {
         "true_description": "A bright sign, half-person, limb, pole, vehicle, hand, or high-contrast object intersects an edge or corner strongly enough that a viewer's eye is pulled away from the main subject. Minor unobtrusive background texture does not count.",
         "false_description": "Frame edges are clean or only contain subdued environmental context, and any cropped element is intentional, balanced, or too weak to distract from the subject."
       },
-      "threshold": 0.76
+      "threshold": 0.76,
+      "qualityWeight": 0.08
     },
     {
       "id": "severe_exposure_failure",
@@ -46,7 +49,8 @@ enum EmbeddedRubric {
         "true_description": "Faces or the primary subject are crushed to black, blown to white, badly color-clipped, or affected by exposure errors so severe that normal editing cannot plausibly recover the important detail.",
         "false_description": "Important tones retain usable detail, or high-key, low-key, silhouettes, specular highlights, and deep shadows are intentional and aesthetically controlled."
       },
-      "threshold": 0.84
+      "threshold": 0.84,
+      "qualityWeight": 0.18
     },
     {
       "id": "accidental_shot",
@@ -55,7 +59,8 @@ enum EmbeddedRubric {
         "true_description": "The image is dominated by a finger or object over the lens, an unreadable blur while walking, the ground or sky without compositional intent, a black or white misfire, or an obvious technical test with no photographic value.",
         "false_description": "The frame shows deliberate subject placement or intentional abstraction, even if unconventional, imperfect, or part of a burst sequence."
       },
-      "threshold": 0.88
+      "threshold": 0.88,
+      "qualityWeight": 0.08
     }
   ],
   "aestheticScores": [

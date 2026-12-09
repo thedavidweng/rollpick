@@ -1,6 +1,9 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 
 @testable import RollpickCore
 
@@ -488,6 +491,90 @@ struct DecisionsCacheEngineTests {
         #expect(evaluation.starRating == 3)
     }
 
+    @Test func evaluatorBlendsNoulQualityWeightIntoWeightedScoreAndHardRejectWins() throws {
+        let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
+        let rubric = makeTestRubric(hardGateQualityWeight: 0.5, compositionWeight: 1.5)
+        let asset = makeAsset(stem: "quality-weight-frame")
+        let aestheticAnswer: DecisionAnswer = .score(
+            score: 3,
+            probabilities: ["3": 1],
+            legend: ["3": "strong"],
+            confidence: 0.95
+        )
+
+        let passing = evaluator.evaluate(
+            asset: asset,
+            answers: [
+                "test_gate": .noul(noul: 0.2, confidence: 0.95),
+                "composition": aestheticAnswer,
+            ],
+            rubric: rubric
+        )
+        #expect(abs(passing.weightedScore - 0.7625) < 0.000_000_001)
+        #expect(passing.verdict == .pick)
+
+        let rejected = evaluator.evaluate(
+            asset: asset,
+            answers: [
+                "test_gate": .noul(noul: 0.9, confidence: 0.95),
+                "composition": aestheticAnswer,
+            ],
+            rubric: rubric
+        )
+        #expect(abs(rejected.weightedScore - 0.5875) < 0.000_000_001)
+        #expect(rejected.verdict == .reject)
+        #expect(rejected.starRating == 0)
+        #expect(rejected.rejectReasons == ["test_gate"])
+    }
+
+    @Test func canonicalQuestionHashesIgnoreScoringWeightsAndGateThreshold() throws {
+        let baseKeys = RubricLoader.questionCacheKeys(for: makeTestRubric())
+        let tunedKeys = RubricLoader.questionCacheKeys(
+            for: makeTestRubric(
+                hardGateThreshold: 0.65,
+                hardGateQualityWeight: 0.7,
+                compositionWeight: 0.25
+            )
+        )
+
+        #expect(baseKeys == tunedKeys)
+    }
+
+    @Test func weightTuningReusesSQLiteAnswersWithoutAdditionalAPICalls() async throws {
+        let transport = MockHTTPTransport { request in
+            try makeAutomaticDecisionResponse(for: request, selectedChoice: "B")
+        }
+        let client = DecisionsAPIClient(
+            apiKey: "test-api-key",
+            baseURL: try #require(URL(string: "https://unit.test")),
+            transport: transport,
+            maxRetries: 0,
+            baseRetryDelay: 0
+        )
+        let cache = try SQLiteAnswerCache(path: ":memory:")
+        let engine = CullEngine(
+            renditionExtractor: StaticRenditionExtractor(),
+            decisionsClient: client,
+            answerCache: cache,
+            maxDecodeConcurrency: 1,
+            maxNetworkConcurrency: 1
+        )
+        let asset = makeAsset(stem: "weight-tuning-frame")
+
+        let firstReport = try await engine.cull(assets: [asset], rubric: makeTestRubric())
+        let tunedReport = try await engine.cull(
+            assets: [asset],
+            rubric: makeTestRubric(hardGateQualityWeight: 0.65, compositionWeight: 0.35)
+        )
+
+        #expect(await transport.callCount() == 1)
+        #expect(firstReport.evaluations.first?.cachedQuestionCount == 0)
+        #expect(tunedReport.evaluations.first?.cachedQuestionCount == 2)
+        #expect(abs((firstReport.evaluations.first?.weightedScore ?? 0) - 0.875) < 0.000_000_001)
+        #expect(abs((tunedReport.evaluations.first?.weightedScore ?? 0) - 0.89125) < 0.000_000_001)
+        #expect(await cache.stats().entryCount == 2)
+    }
+
     @Test func reportPickMinReclassificationUsesNormalizedWeightedScore() throws {
         let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
         let rubric = makeTestRubric()
@@ -553,12 +640,12 @@ struct DecisionsCacheEngineTests {
         let competent = evaluator.evaluate(asset: asset, answers: answers(score: 3), rubric: rubric)
         let marginal = evaluator.evaluate(asset: asset, answers: answers(score: 2), rubric: rubric)
 
-        #expect(strong.weightedScore == 1)
+        #expect(abs(strong.weightedScore - 0.957_471_264_367_816) < 0.000_000_001)
         #expect(strong.verdict == .pick)
-        #expect(competent.weightedScore == 0.75)
+        #expect(abs(competent.weightedScore - 0.813_793_103_448_276) < 0.000_000_001)
         #expect(competent.verdict == .pick)
-        #expect(marginal.weightedScore == 0.5)
-        #expect(marginal.verdict == .review)
+        #expect(abs(marginal.weightedScore - 0.670_114_942_528_736) < 0.000_000_001)
+        #expect(marginal.verdict == .pick)
     }
 
     @Test func cullEngineBurstChampionPassCrownsWinningFrame() async throws {
@@ -598,6 +685,50 @@ struct DecisionsCacheEngineTests {
         #expect(burstRequest.input.count == 4)
         #expect(burstRequest.input[0] == .text("Photo A"))
         #expect(burstRequest.input[2] == .text("Photo B"))
+    }
+
+    @Test func scanAndCullBurstClusteringDecodesEachAssetOnce() async throws {
+        let jpegData = try makeFeaturePrintJPEGData()
+        let renditionExtractor = CountingRenditionExtractor(jpegData: jpegData)
+        let transport = MockHTTPTransport { request in
+            try makeAutomaticDecisionResponse(for: request, selectedChoice: "B")
+        }
+        let client = DecisionsAPIClient(
+            apiKey: "test-api-key",
+            baseURL: try #require(URL(string: "https://unit.test")),
+            transport: transport,
+            maxRetries: 0,
+            baseRetryDelay: 0
+        )
+        let engine = CullEngine(
+            renditionExtractor: renditionExtractor,
+            decisionsClient: client,
+            answerCache: try SQLiteAnswerCache(path: ":memory:"),
+            featurePrintExtractor: VisionFeaturePrintExtractor(),
+            maxDecodeConcurrency: 2,
+            maxNetworkConcurrency: 1
+        )
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let assets = (0..<4).map { index in
+            makeAsset(
+                stem: "single-pass-frame-\(index)",
+                captureDate: baseDate.addingTimeInterval(Double(index) * 0.5)
+            )
+        }
+
+        let report = try await engine.scanAndCull(
+            assets: assets,
+            rubric: makeTestRubric(),
+            options: CullEngineOptions(
+                enableBurstClustering: true,
+                burstClusterer: BurstClusterer(maxVisualDistance: 0.55)
+            )
+        )
+
+        #expect(await renditionExtractor.count() == 4)
+        #expect(Set(report.evaluations.compactMap(\.burstGroupID)).count == 1)
+        #expect(report.evaluations.count == 4)
+        #expect(report.evaluations.filter { $0.isBurstChampion }.count == 1)
     }
 
     @Test func evalRunnerComputesExactAUCForPerfectSeparationAndTies() throws {
@@ -659,10 +790,11 @@ struct DecisionsCacheEngineTests {
         #expect(sweep.allSatisfy { $0.precision >= 0 && $0.precision <= 1 })
     }
 
-    private func makeAsset(stem: String, burstGroupID: String? = nil) -> LogicalAsset {
+    private func makeAsset(stem: String, burstGroupID: String? = nil, captureDate: Date? = nil) -> LogicalAsset {
         LogicalAsset(
             captureStem: stem,
             primaryFileURL: URL(fileURLWithPath: "/tmp/\(stem).jpg"),
+            captureDate: captureDate,
             burstGroupID: burstGroupID,
             fileSizeBytes: 3
         )
@@ -710,6 +842,84 @@ private struct StaticRenditionExtractor: RenditionExtractor {
             sha256Hex: sha256Hex
         )
     }
+}
+
+private actor CountingRenditionExtractor: RenditionExtractor {
+    private let sourceJPEGData: Data
+    private var extractCount = 0
+
+    init(jpegData: Data) {
+        sourceJPEGData = jpegData
+    }
+
+    func extractRendition(for asset: LogicalAsset, maximumPixelSize: Int) async throws -> RenditionResult {
+        extractCount += 1
+        let sha256Hex = SHA256.hash(data: sourceJPEGData).map { String(format: "%02x", $0) }.joined()
+        return RenditionResult(
+            jpegData: sourceJPEGData,
+            width: 512,
+            height: 384,
+            decodeMs: 0,
+            encodeMs: 0,
+            usedFallbackFullDecode: false,
+            sha256Hex: sha256Hex
+        )
+    }
+
+    func count() -> Int {
+        extractCount
+    }
+}
+
+private func makeFeaturePrintJPEGData() throws -> Data {
+    let width = 512
+    let height = 384
+    var pixels = [UInt8](repeating: 0, count: width * height * 4)
+    var state: UInt64 = 0x9e37_79b9_7f4a_7c15
+    for index in stride(from: 0, to: pixels.count, by: 4) {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        pixels[index] = UInt8((state >> 16) & 0xff)
+        pixels[index + 1] = UInt8((state >> 32) & 0xff)
+        pixels[index + 2] = UInt8((state >> 48) & 0xff)
+        pixels[index + 3] = 255
+    }
+    let data = Data(pixels)
+    guard let provider = CGDataProvider(data: data as CFData),
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+        let image = CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    else {
+        throw FeaturePrintJPEGFixtureError.imageFixtureFailed
+    }
+    let output = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(
+        output,
+        UTType.jpeg.identifier as CFString,
+        1,
+        nil
+    ) else {
+        throw FeaturePrintJPEGFixtureError.imageFixtureFailed
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else {
+        throw FeaturePrintJPEGFixtureError.imageFixtureFailed
+    }
+    return output as Data
+}
+
+private enum FeaturePrintJPEGFixtureError: Error {
+    case imageFixtureFailed
 }
 
 private actor MockHTTPTransport: HTTPTransport {
@@ -875,7 +1085,11 @@ private func emptyDecisionRequest() -> CreateDecisionRequest {
     CreateDecisionRequest(model: "test-model", input: [], questions: [:])
 }
 
-private func makeTestRubric() -> RubricConfig {
+private func makeTestRubric(
+    hardGateThreshold: Double = 0.8,
+    hardGateQualityWeight: Double? = nil,
+    compositionWeight: Double = 1
+) -> RubricConfig {
     RubricConfig(
         version: "test-rubric",
         model: "test-model",
@@ -888,14 +1102,15 @@ private func makeTestRubric() -> RubricConfig {
                     trueDescription: "The defect is present.",
                     falseDescription: "The defect is absent."
                 ),
-                threshold: 0.8
+                threshold: hardGateThreshold,
+                qualityWeight: hardGateQualityWeight
             )
         ],
         aestheticScores: [
             ScoreQuestionSpec(
                 id: "composition",
                 instructions: "Rate composition.",
-                weight: 1,
+                weight: compositionWeight,
                 levels: [
                     ScoreLevelSpec(score: 0, description: "poor"),
                     ScoreLevelSpec(score: 1, description: "weak"),

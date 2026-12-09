@@ -34,12 +34,14 @@ public struct NoulQuestionSpec: Codable, Equatable, Sendable {
     public let instructions: String
     public let criteria: NoulCriteria
     public let threshold: Double
+    public let qualityWeight: Double?
 
-    public init(id: String, instructions: String, criteria: NoulCriteria, threshold: Double) {
+    public init(id: String, instructions: String, criteria: NoulCriteria, threshold: Double, qualityWeight: Double? = nil) {
         self.id = id
         self.instructions = instructions
         self.criteria = criteria
         self.threshold = threshold
+        self.qualityWeight = qualityWeight
     }
 }
 
@@ -138,6 +140,7 @@ public struct StarRatingCutoffs: Codable, Equatable, Sendable {
 public enum RubricLoaderError: Error, Equatable, Sendable, LocalizedError {
     case duplicateQuestionID(String)
     case invalidNoulThreshold(String)
+    case invalidNoulQualityWeight(String)
     case invalidScoreLevels(String)
     case invalidBurstFrameRange
     case invalidNormalizedScoreThreshold(field: String, value: Double)
@@ -148,6 +151,8 @@ public enum RubricLoaderError: Error, Equatable, Sendable, LocalizedError {
             "duplicate question ID '\(id)'"
         case let .invalidNoulThreshold(id):
             "noul question '\(id)' has a threshold outside 0.0..<0.99"
+        case let .invalidNoulQualityWeight(id):
+            "noul question '\(id)' has a negative or non-finite qualityWeight"
         case let .invalidScoreLevels(id):
             "score question '\(id)' must have ordered levels starting at 0"
         case .invalidBurstFrameRange:
@@ -173,11 +178,9 @@ public enum RubricLoader {
         sha256Hex(
             canonical([
                 "noul",
-                question.id,
                 question.instructions,
                 question.criteria.trueDescription ?? "",
                 question.criteria.falseDescription ?? "",
-                "threshold:\(question.threshold.bitPattern)",
             ])
         )
     }
@@ -185,9 +188,7 @@ public enum RubricLoader {
     public static func canonicalQuestionHash(for question: ScoreQuestionSpec) -> String {
         var parts = [
             "score",
-            question.id,
             question.instructions,
-            "weight:\(question.weight.bitPattern)",
         ]
         for level in question.levels {
             parts.append("level:\(level.score)")
@@ -230,6 +231,11 @@ public enum RubricLoader {
             }
             guard question.threshold >= 0, question.threshold < 0.99 else {
                 throw RubricLoaderError.invalidNoulThreshold(question.id)
+            }
+            if let qualityWeight = question.qualityWeight {
+                guard qualityWeight.isFinite, qualityWeight >= 0 else {
+                    throw RubricLoaderError.invalidNoulQualityWeight(question.id)
+                }
             }
         }
         for question in rubric.aestheticScores {

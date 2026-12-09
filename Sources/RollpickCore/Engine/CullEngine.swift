@@ -5,6 +5,22 @@ public enum CullEngineError: Error, Equatable, Sendable {
     case incompleteResults
 }
 
+public struct CullEngineOptions: Codable, Equatable, Sendable {
+    public let thresholds: ThresholdPolicy?
+    public let enableBurstClustering: Bool
+    public let burstClusterer: BurstClusterer?
+
+    public init(
+        thresholds: ThresholdPolicy? = nil,
+        enableBurstClustering: Bool = false,
+        burstClusterer: BurstClusterer? = nil
+    ) {
+        self.thresholds = thresholds
+        self.enableBurstClustering = enableBurstClustering
+        self.burstClusterer = burstClusterer
+    }
+}
+
 public struct CullEngine: Sendable {
     public struct Progress: Codable, Equatable, Sendable {
         public let completed: Int
@@ -79,9 +95,63 @@ public struct CullEngine: Sendable {
         thresholds: ThresholdPolicy? = nil,
         progress: (@Sendable (Progress) -> Void)? = nil
     ) async throws -> CullReport {
+        try await scanAndCull(
+            assets: assets,
+            rubric: rubric,
+            options: CullEngineOptions(thresholds: thresholds),
+            progress: progress
+        )
+    }
+
+    public func scanAndCull(
+        assets: [LogicalAsset],
+        rubric: RubricConfig,
+        options: CullEngineOptions = CullEngineOptions(),
+        progress: (@Sendable (Progress) -> Void)? = nil
+    ) async throws -> CullReport {
         try Task.checkCancellation()
-        let tracker = ProgressTracker(total: assets.count, sink: progress)
         let decodeSemaphore = AsyncSemaphore(permits: maxDecodeConcurrency)
+        let renditionProvider: @Sendable (LogicalAsset) async throws -> RenditionBox
+        let assetsToEvaluate: [LogicalAsset]
+
+        if options.enableBurstClustering {
+            let clusterer = options.burstClusterer ?? BurstClusterer()
+            let preparedRenditions = try await prepareRenditions(assets: assets, clusterer: clusterer)
+            let featurePrints = preparedRenditions.compactMapValues { $0.featurePrint }
+            assetsToEvaluate = try clusterer.cluster(
+                assets: assets,
+                featurePrintsByPrimaryURL: featurePrints
+            ).assets
+            renditionProvider = { asset in
+                guard let prepared = preparedRenditions[asset.primaryFileURL] else {
+                    throw CullEngineError.incompleteResults
+                }
+                return prepared.rendition
+            }
+        } else {
+            assetsToEvaluate = assets
+            renditionProvider = { asset in
+                try await self.extractRenditionBox(for: asset, decodeSemaphore: decodeSemaphore)
+            }
+        }
+
+        return try await performCull(
+            assets: assetsToEvaluate,
+            rubric: rubric,
+            thresholds: options.thresholds,
+            progress: progress,
+            renditionProvider: renditionProvider
+        )
+    }
+
+    private func performCull(
+        assets: [LogicalAsset],
+        rubric: RubricConfig,
+        thresholds: ThresholdPolicy?,
+        progress: (@Sendable (Progress) -> Void)?,
+        renditionProvider: @escaping @Sendable (LogicalAsset) async throws -> RenditionBox
+    ) async throws -> CullReport {
+        let tracker = ProgressTracker(total: assets.count, sink: progress)
         let networkSemaphore = AsyncSemaphore(permits: maxNetworkConcurrency)
         let questionCacheKeys = RubricLoader.questionCacheKeys(for: rubric)
 
@@ -89,14 +159,15 @@ public struct CullEngine: Sendable {
         try await withThrowingTaskGroup(of: StageOneResult.self) { group in
             for (index, asset) in assets.enumerated() {
                 group.addTask {
+                    let rendition = try await renditionProvider(asset)
                     let result = try await self.evaluateAsset(
                         asset: asset,
                         index: index,
                         rubric: rubric,
                         thresholds: thresholds,
                         questionCacheKeys: questionCacheKeys,
-                        decodeSemaphore: decodeSemaphore,
-                        networkSemaphore: networkSemaphore
+                        networkSemaphore: networkSemaphore,
+                        rendition: rendition
                     )
                     await tracker.photoCompleted(
                         stem: asset.captureStem,
@@ -137,34 +208,97 @@ public struct CullEngine: Sendable {
         )
     }
 
+    private func extractRenditionBox(for asset: LogicalAsset, decodeSemaphore: AsyncSemaphore) async throws -> RenditionBox {
+        try Task.checkCancellation()
+        await decodeSemaphore.wait()
+        do {
+            try Task.checkCancellation()
+            let rendition = try await renditionExtractor.extractRendition(
+                for: asset,
+                maximumPixelSize: maximumPixelSize
+            )
+            await decodeSemaphore.signal()
+            return RenditionBox(rendition)
+        } catch {
+            await decodeSemaphore.signal()
+            throw error
+        }
+    }
+
+    private func prepareRenditions(
+        assets: [LogicalAsset],
+        clusterer: BurstClusterer
+    ) async throws -> [URL: PreparedRendition] {
+        let shouldExtractFeaturePrints = clusterer.maxVisualDistance != nil
+        let preparedResults = try await concurrentMap(assets, maxConcurrent: maxDecodeConcurrency) { asset in
+            try Task.checkCancellation()
+            let renditionResult = try await self.renditionExtractor.extractRendition(
+                for: asset,
+                maximumPixelSize: self.maximumPixelSize
+            )
+            var featurePrint: Data?
+            if shouldExtractFeaturePrints, let featurePrintExtractor = self.featurePrintExtractor {
+                featurePrint = try? await featurePrintExtractor.featurePrint(forJPEGData: renditionResult.jpegData)
+            }
+            try Task.checkCancellation()
+            return PreparedRendition(
+                rendition: RenditionBox(renditionResult),
+                featurePrint: featurePrint
+            )
+        }
+        var results: [URL: PreparedRendition] = [:]
+        for (asset, prepared) in zip(assets, preparedResults) {
+            results[asset.primaryFileURL] = prepared
+        }
+        return results
+    }
+
+    private func concurrentMap<Input: Sendable, Output: Sendable>(
+        _ inputs: [Input],
+        maxConcurrent: Int,
+        operation: @escaping @Sendable (Input) async throws -> Output
+    ) async throws -> [Output] {
+        guard !inputs.isEmpty else {
+            return []
+        }
+        var results = [Output?](repeating: nil, count: inputs.count)
+        try await withThrowingTaskGroup(of: (Int, Output).self) { group in
+            var nextIndex = 0
+            let initialTaskCount = min(max(1, maxConcurrent), inputs.count)
+            while nextIndex < initialTaskCount {
+                let index = nextIndex
+                group.addTask {
+                    (index, try await operation(inputs[index]))
+                }
+                nextIndex += 1
+            }
+            while let (index, output) = try await group.next() {
+                results[index] = output
+                if nextIndex < inputs.count {
+                    let newIndex = nextIndex
+                    group.addTask {
+                        (newIndex, try await operation(inputs[newIndex]))
+                    }
+                    nextIndex += 1
+                }
+            }
+        }
+        let outputs = results.compactMap { $0 }
+        guard outputs.count == inputs.count else {
+            throw CullEngineError.incompleteResults
+        }
+        return outputs
+    }
+
     private func evaluateAsset(
         asset: LogicalAsset,
         index: Int,
         rubric: RubricConfig,
         thresholds: ThresholdPolicy?,
         questionCacheKeys: [String: String],
-        decodeSemaphore: AsyncSemaphore,
-        networkSemaphore: AsyncSemaphore
+        networkSemaphore: AsyncSemaphore,
+        rendition: RenditionBox
     ) async throws -> StageOneResult {
-        try Task.checkCancellation()
-        await decodeSemaphore.wait()
-        do {
-            try Task.checkCancellation()
-        } catch {
-            await decodeSemaphore.signal()
-            throw error
-        }
-        let rendition: RenditionResult
-        do {
-            rendition = try await renditionExtractor.extractRendition(
-                for: asset,
-                maximumPixelSize: maximumPixelSize
-            )
-            await decodeSemaphore.signal()
-        } catch {
-            await decodeSemaphore.signal()
-            throw error
-        }
         try Task.checkCancellation()
 
         let questionIDs = rubric.hardGates.map(\.id) + rubric.aestheticScores.map(\.id)
@@ -198,7 +332,7 @@ public struct CullEngine: Sendable {
         var apiCalls = 0
         if !missingQuestionIDs.isEmpty {
             let request = decisionsClient.buildSinglePhotoRequest(
-                jpegData: rendition.jpegData,
+                jpegData: rendition.jpegData(),
                 rubric: rubric,
                 questionKeys: missingQuestionIDs
             )
@@ -240,11 +374,14 @@ public struct CullEngine: Sendable {
             cachedQuestionCount: cachedHits
         )
         let retainsJPEGForBurst = asset.burstGroupID != nil && evaluation.verdict != .reject
+        if !retainsJPEGForBurst {
+            rendition.releaseJPEGData()
+        }
         return StageOneResult(
             index: index,
             asset: asset,
+            rendition: rendition,
             renditionSHA256: rendition.sha256Hex,
-            jpegData: retainsJPEGForBurst ? rendition.jpegData : nil,
             answers: answers,
             evaluation: evaluation,
             cachedHits: cachedHits,
@@ -263,6 +400,11 @@ public struct CullEngine: Sendable {
         networkSemaphore: AsyncSemaphore,
         tracker: ProgressTracker
     ) async throws -> [StageOneResult] {
+        defer {
+            for result in results {
+                result.rendition.releaseJPEGData()
+            }
+        }
         guard enablesBurstChampionPass, let burstQuestionHash = questionCacheKeys[rubric.burstComparison.id] else {
             return results
         }
@@ -334,13 +476,15 @@ public struct CullEngine: Sendable {
         tracker: ProgressTracker
     ) async throws -> BurstChampionResult? {
         try Task.checkCancellation()
+        defer {
+            for member in members {
+                member.rendition.releaseJPEGData()
+            }
+        }
         let labels = ["A", "B", "C", "D", "E", "F"]
         var candidates: [(label: String, jpegData: Data)] = []
         for (index, member) in members.enumerated() {
-            guard let jpegData = member.jpegData else {
-                return nil
-            }
-            candidates.append((label: labels[index], jpegData: jpegData))
+            candidates.append((label: labels[index], jpegData: member.rendition.jpegData()))
         }
         let sortedSHA256s = members.map(\.renditionSHA256).sorted()
         let combinedSHA256 = sha256Hex(sortedSHA256s.map { "\($0.utf8.count):\($0)" }.joined(separator: "|"))
@@ -439,11 +583,43 @@ public struct CullEngine: Sendable {
     }
 }
 
+private struct PreparedRendition: Sendable {
+    let rendition: RenditionBox
+    let featurePrint: Data?
+}
+
+private final class RenditionBox: @unchecked Sendable {
+    let sha256Hex: String
+
+    private let lock = NSLock()
+    private var storedJPEGData: Data?
+
+    init(_ rendition: RenditionResult) {
+        sha256Hex = rendition.sha256Hex
+        storedJPEGData = rendition.jpegData
+    }
+
+    func jpegData() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let storedJPEGData else {
+            preconditionFailure("rendition JPEG data released before final use")
+        }
+        return storedJPEGData
+    }
+
+    func releaseJPEGData() {
+        lock.lock()
+        storedJPEGData = nil
+        lock.unlock()
+    }
+}
+
 private struct StageOneResult: Sendable {
     let index: Int
     let asset: LogicalAsset
+    let rendition: RenditionBox
     let renditionSHA256: String
-    let jpegData: Data?
     let answers: [String: DecisionAnswer]
     var evaluation: PhotoEvaluation
     let cachedHits: Int

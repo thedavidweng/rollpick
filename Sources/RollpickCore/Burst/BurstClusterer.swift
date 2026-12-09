@@ -21,7 +21,7 @@ public enum BurstClusteringError: Error, Equatable, Sendable {
     case invalidSerializedFeaturePrint
 }
 
-public struct BurstClusterer: Sendable {
+public struct BurstClusterer: Codable, Equatable, Sendable {
     public let maxTimeGapSeconds: TimeInterval
     public let maxVisualDistance: Float?
     public let minBurstSize: Int

@@ -57,11 +57,6 @@ private struct EvalCommandOutput: Codable {
     let sweep: [SweepRow]?
 }
 
-private struct FeaturePrintResult: Sendable {
-    let url: URL
-    let data: Data?
-}
-
 private struct BenchMeasurement {
     let fileURL: URL
     let format: AssetFormat
@@ -206,22 +201,7 @@ enum CLICommands {
         let modelOverride = command.stringValue("model") ?? provider.defaultModelOverride(rubricModel: rubric.model)
 
         let started = ContinuousClock.now
-        let scannedAssets = try DirectoryScanner().scan(rootURL: rootURL)
-        var assets = scannedAssets
-        var burstGroups: [BurstGroup] = []
-        if burstEnabled {
-            let featurePrints = try await extractFeaturePrints(
-                for: scannedAssets,
-                maximumPixelSize: maximumPixelSize,
-                concurrency: decodeConcurrency
-            )
-            let clustered = try BurstClusterer(maxTimeGapSeconds: burstGap).cluster(
-                assets: scannedAssets,
-                featurePrintsByPrimaryURL: featurePrints
-            )
-            assets = clustered.assets
-            burstGroups = clustered.groups
-        }
+        let assets = try DirectoryScanner().scan(rootURL: rootURL)
 
         let rollpickDirectory = rootURL.appendingPathComponent(".rollpick", isDirectory: true)
         let cacheURL = command.stringValue("cache").map { CLIPath.url($0) }
@@ -248,15 +228,24 @@ enum CLICommands {
             renditionExtractor: ImageIORenditionExtractor(),
             decisionsClient: decisionsClient,
             answerCache: answerCache,
+            featurePrintExtractor: burstEnabled ? VisionFeaturePrintExtractor() : nil,
             maxDecodeConcurrency: decodeConcurrency,
             maxNetworkConcurrency: networkConcurrency,
             maximumPixelSize: maximumPixelSize,
             enablesBurstChampionPass: burstEnabled
         )
         let progressRecorder = ProgressRecorder()
-        let report = try await engine.cull(assets: assets, rubric: rubric) { progress in
+        let report = try await engine.scanAndCull(
+            assets: assets,
+            rubric: rubric,
+            options: CullEngineOptions(
+                enableBurstClustering: burstEnabled,
+                burstClusterer: BurstClusterer(maxTimeGapSeconds: burstGap)
+            )
+        ) { progress in
             progressRecorder.record(progress)
         }
+        let burstCount = Set(report.evaluations.compactMap(\.burstGroupID)).count
         try CLIFormat.writeJSON(report, to: reportURL)
 
         let elapsedMs = CLIFormat.milliseconds(started.duration(to: ContinuousClock.now))
@@ -275,7 +264,7 @@ enum CLICommands {
             try CLIFormat.printJSON(
                 ScanSummaryOutput(
                     assetCount: assets.count,
-                    burstCount: burstGroups.count,
+                    burstCount: burstCount,
                     verdicts: verdicts,
                     cacheHits: cacheHits,
                     apiCalls: apiCalls,
@@ -294,7 +283,7 @@ enum CLICommands {
             print("Scanned \(assets.count) asset(s) in \(CLIFormat.decimal(elapsedMs / 1_000, digits: 2))s")
             print("Report: \(reportURL.path)")
             print("Cache: \(cacheURL.path) (\(cacheStats.entryCount) entries)")
-            print("Bursts: \(burstGroups.count)")
+            print("Bursts: \(burstCount)")
             print("Picks: \(verdicts.pick)  Review: \(verdicts.review)  Rejects: \(verdicts.reject)")
             print(
                 "Cache hits: \(cacheHits)  API calls: \(apiCalls)  Input tokens: \(totalInputTokens)  "
@@ -653,68 +642,6 @@ enum CLICommands {
             }
         }
         return .success
-    }
-
-    private static func extractFeaturePrints(
-        for assets: [LogicalAsset],
-        maximumPixelSize: Int,
-        concurrency: Int
-    ) async throws -> [URL: Data] {
-        guard !assets.isEmpty else {
-            return [:]
-        }
-        let renditionExtractor = ImageIORenditionExtractor()
-        let featurePrintExtractor = VisionFeaturePrintExtractor()
-        let results = try await concurrentMap(assets, maxConcurrent: concurrency) { asset in
-            let rendition = try await renditionExtractor.extractRendition(
-                for: asset,
-                maximumPixelSize: maximumPixelSize
-            )
-            let featurePrint = try? await featurePrintExtractor.featurePrint(forJPEGData: rendition.jpegData)
-            return FeaturePrintResult(url: asset.primaryFileURL, data: featurePrint)
-        }
-        var featurePrints: [URL: Data] = [:]
-        for result in results {
-            if let data = result.data {
-                featurePrints[result.url] = data
-            }
-        }
-        return featurePrints
-    }
-
-    private static func concurrentMap<Input: Sendable, Output: Sendable>(
-        _ inputs: [Input],
-        maxConcurrent: Int,
-        operation: @escaping @Sendable (Input) async throws -> Output
-    ) async throws -> [Output] {
-        guard !inputs.isEmpty else {
-            return []
-        }
-        var results = [Output?](repeating: nil, count: inputs.count)
-        try await withThrowingTaskGroup(of: (Int, Output).self) { group in
-            var nextIndex = 0
-            let initialTaskCount = min(max(1, maxConcurrent), inputs.count)
-            while nextIndex < initialTaskCount {
-                let index = nextIndex
-                group.addTask {
-                    (index, try await operation(inputs[index]))
-                }
-                nextIndex += 1
-            }
-            while let (index, output) = try await group.next() {
-                results[index] = output
-                if nextIndex < inputs.count {
-                    let newIndex = nextIndex
-                    group.addTask {
-                        (newIndex, try await operation(inputs[newIndex]))
-                    }
-                    nextIndex += 1
-                }
-            }
-        }
-        let outputs = results.compactMap { $0 }
-        precondition(outputs.count == inputs.count)
-        return outputs
     }
 
     private static func validatedDirectoryURL(_ path: String) throws -> URL {
