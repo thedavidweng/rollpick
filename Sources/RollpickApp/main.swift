@@ -87,7 +87,7 @@ if arguments.contains("--smoke-check") {
             let burstStore = CullSessionStore(rubric: rubric, customRubricPath: RubricSettingsStore.customRubricPath)
             burstStore.undoManager = undoManager
             burstStore.loadFolder(rootURL: burstRoot, assets: burstAssets)
-            func undoable(_ change: () -> Void) {
+            @MainActor func undoable(_ change: () -> Void) {
                 undoManager.beginUndoGrouping()
                 change()
                 undoManager.endUndoGrouping()
