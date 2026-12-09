@@ -13,6 +13,8 @@ public struct CullEngine: Sendable {
         public let apiCalls: Int
         public let totalInputTokens: Int
         public let currentStem: String?
+        public let totalOutputTokens: Int
+        public let totalCost: Double?
 
         public init(
             completed: Int,
@@ -20,7 +22,9 @@ public struct CullEngine: Sendable {
             cachedHits: Int,
             apiCalls: Int,
             totalInputTokens: Int,
-            currentStem: String?
+            currentStem: String?,
+            totalOutputTokens: Int = 0,
+            totalCost: Double? = nil
         ) {
             self.completed = completed
             self.total = total
@@ -28,6 +32,8 @@ public struct CullEngine: Sendable {
             self.apiCalls = apiCalls
             self.totalInputTokens = totalInputTokens
             self.currentStem = currentStem
+            self.totalOutputTokens = totalOutputTokens
+            self.totalCost = totalCost
         }
     }
 
@@ -96,7 +102,9 @@ public struct CullEngine: Sendable {
                         stem: asset.captureStem,
                         cachedHits: result.cachedHits,
                         apiCalls: result.apiCalls,
-                        inputTokens: result.inputTokens
+                        inputTokens: result.inputTokens,
+                        outputTokens: result.outputTokens,
+                        cost: result.cost
                     )
                     return result
                 }
@@ -122,7 +130,7 @@ public struct CullEngine: Sendable {
         )
 
         return CullReport(
-            model: rubric.model,
+            model: decisionsClient.effectiveModel(fallback: rubric.model),
             rubricVersion: rubric.version,
             generatedAt: Date(),
             evaluations: finalResults.sorted { $0.index < $1.index }.map(\.evaluation)
@@ -171,8 +179,8 @@ public struct CullEngine: Sendable {
             }
             let cacheKey = SQLiteAnswerCache.makeCacheKey(
                 renditionSHA256: rendition.sha256Hex,
-                model: rubric.model,
-                apiVersion: apiVersion,
+                model: decisionsClient.effectiveModel(fallback: rubric.model),
+                apiVersion: cacheVersion(),
                 resolution: rubric.resolution,
                 canonicalQuestionHash: canonicalHash
             )
@@ -241,7 +249,9 @@ public struct CullEngine: Sendable {
             evaluation: evaluation,
             cachedHits: cachedHits,
             apiCalls: apiCalls,
-            inputTokens: usage?.totalInputTokens ?? 0
+            inputTokens: usage?.totalInputTokens ?? 0,
+            outputTokens: usage?.totalOutputTokens ?? 0,
+            cost: usage?.cost
         )
     }
 
@@ -336,8 +346,8 @@ public struct CullEngine: Sendable {
         let combinedSHA256 = sha256Hex(sortedSHA256s.map { "\($0.utf8.count):\($0)" }.joined(separator: "|"))
         let cacheKey = SQLiteAnswerCache.makeCacheKey(
             renditionSHA256: combinedSHA256,
-            model: rubric.model,
-            apiVersion: apiVersion,
+            model: decisionsClient.effectiveModel(fallback: rubric.model),
+            apiVersion: cacheVersion(),
             resolution: rubric.resolution,
             canonicalQuestionHash: burstQuestionHash
         )
@@ -346,6 +356,8 @@ public struct CullEngine: Sendable {
         let cacheHit: Bool
         var apiCalls = 0
         var inputTokens = 0
+        var outputTokens = 0
+        var cost: Double?
         if let cachedAnswer = try await answerCache.cachedAnswer(forKey: cacheKey) {
             answer = cachedAnswer
             cacheHit = true
@@ -368,13 +380,17 @@ public struct CullEngine: Sendable {
             }
             apiCalls = 1
             inputTokens = response.usage?.totalInputTokens ?? 0
+            outputTokens = response.usage?.totalOutputTokens ?? 0
+            cost = response.usage?.cost
             cacheHit = false
             guard let burstAnswer = response.answers[rubric.burstComparison.id] else {
                 await tracker.burstCompleted(
                     stem: members.first?.asset.captureStem,
                     cacheHit: false,
                     apiCalls: apiCalls,
-                    inputTokens: inputTokens
+                    inputTokens: inputTokens,
+                    outputTokens: outputTokens,
+                    cost: cost
                 )
                 return nil
             }
@@ -385,7 +401,9 @@ public struct CullEngine: Sendable {
             stem: members.first?.asset.captureStem,
             cacheHit: cacheHit,
             apiCalls: apiCalls,
-            inputTokens: inputTokens
+            inputTokens: inputTokens,
+            outputTokens: outputTokens,
+            cost: cost
         )
 
         guard case let .choice(choice, _, _) = answer, choice != "tie",
@@ -398,10 +416,22 @@ public struct CullEngine: Sendable {
 
     private func storeAnswerInCache(_ answer: DecisionAnswer, forKey key: String, rubric: RubricConfig) async throws {
         if let sqliteCache = answerCache as? SQLiteAnswerCache {
-            try await sqliteCache.storeAnswer(answer, forKey: key, model: rubric.model, apiVersion: apiVersion)
+            try await sqliteCache.storeAnswer(
+                answer,
+                forKey: key,
+                model: decisionsClient.effectiveModel(fallback: rubric.model),
+                apiVersion: cacheVersion()
+            )
         } else {
             try await answerCache.storeAnswer(answer, forKey: key)
         }
+    }
+
+    private func cacheVersion() -> String {
+        guard decisionsClient.wireFormat != .googleNative else {
+            return apiVersion
+        }
+        return "\(apiVersion):\(decisionsClient.wireFormat.rawValue)"
     }
 
     private func sha256Hex(_ string: String) -> String {
@@ -419,6 +449,8 @@ private struct StageOneResult: Sendable {
     let cachedHits: Int
     let apiCalls: Int
     let inputTokens: Int
+    let outputTokens: Int
+    let cost: Double?
 }
 
 private struct BurstChampionResult: Sendable {
@@ -431,6 +463,8 @@ private actor ProgressTracker {
     private var cachedHits = 0
     private var apiCalls = 0
     private var totalInputTokens = 0
+    private var totalOutputTokens = 0
+    private var totalCost: Double?
     private let total: Int
     private let sink: (@Sendable (CullEngine.Progress) -> Void)?
 
@@ -439,19 +473,30 @@ private actor ProgressTracker {
         self.sink = sink
     }
 
-    func photoCompleted(stem: String, cachedHits: Int, apiCalls: Int, inputTokens: Int) {
+    func photoCompleted(stem: String, cachedHits: Int, apiCalls: Int, inputTokens: Int, outputTokens: Int, cost: Double?) {
         completed += 1
         self.cachedHits += cachedHits
         self.apiCalls += apiCalls
         totalInputTokens += inputTokens
+        totalOutputTokens += outputTokens
+        addCost(cost)
         emit(currentStem: stem)
     }
 
-    func burstCompleted(stem: String?, cacheHit: Bool, apiCalls: Int, inputTokens: Int) {
+    func burstCompleted(stem: String?, cacheHit: Bool, apiCalls: Int, inputTokens: Int, outputTokens: Int, cost: Double?) {
         cachedHits += cacheHit ? 1 : 0
         self.apiCalls += apiCalls
         totalInputTokens += inputTokens
+        totalOutputTokens += outputTokens
+        addCost(cost)
         emit(currentStem: stem)
+    }
+
+    private func addCost(_ cost: Double?) {
+        guard let cost else {
+            return
+        }
+        totalCost = (totalCost ?? 0) + cost
     }
 
     private func emit(currentStem: String?) {
@@ -462,7 +507,9 @@ private actor ProgressTracker {
                 cachedHits: cachedHits,
                 apiCalls: apiCalls,
                 totalInputTokens: totalInputTokens,
-                currentStem: currentStem
+                currentStem: currentStem,
+                totalOutputTokens: totalOutputTokens,
+                totalCost: totalCost
             )
         )
     }

@@ -1,5 +1,16 @@
 import Foundation
 
+public enum DecisionsWireFormat: String, Sendable, Codable, Equatable {
+    case googleNative = "google_native"
+    case systemOne = "systemone"
+}
+
+public enum DecisionsAuthMode: Sendable, Equatable {
+    case googleAPIKeyHeader
+    case bearerToken
+    case none
+}
+
 public enum MediaResolution: String, Codable, Equatable, Sendable {
     case low
     case medium
@@ -273,20 +284,24 @@ public struct DecisionUsage: Codable, Equatable, Sendable {
     public let totalThoughtTokens: Int?
     public let totalTokens: Int?
     public let groundingToolCount: [GroundingToolCount]?
+    public let cost: Double?
 
     private enum CodingKeys: String, CodingKey {
         case totalInputTokens = "total_input_tokens"
+        case inputTokens = "input_tokens"
         case initialInputTokens = "initial_input_tokens"
         case inputTokensByModality = "input_tokens_by_modality"
         case totalCachedTokens = "total_cached_tokens"
         case cachedTokensByModality = "cached_tokens_by_modality"
         case totalOutputTokens = "total_output_tokens"
+        case outputTokens = "output_tokens"
         case outputTokensByModality = "output_tokens_by_modality"
         case totalToolUseTokens = "total_tool_use_tokens"
         case toolUseTokensByModality = "tool_use_tokens_by_modality"
         case totalThoughtTokens = "total_thought_tokens"
         case totalTokens = "total_tokens"
         case groundingToolCount = "grounding_tool_count"
+        case cost
     }
 
     public init(
@@ -301,7 +316,8 @@ public struct DecisionUsage: Codable, Equatable, Sendable {
         toolUseTokensByModality: [ModalityTokens]? = nil,
         totalThoughtTokens: Int? = nil,
         totalTokens: Int? = nil,
-        groundingToolCount: [GroundingToolCount]? = nil
+        groundingToolCount: [GroundingToolCount]? = nil,
+        cost: Double? = nil
     ) {
         self.totalInputTokens = totalInputTokens
         self.initialInputTokens = initialInputTokens
@@ -315,6 +331,46 @@ public struct DecisionUsage: Codable, Equatable, Sendable {
         self.totalThoughtTokens = totalThoughtTokens
         self.totalTokens = totalTokens
         self.groundingToolCount = groundingToolCount
+        self.cost = cost
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let googleInputTokens = try container.decodeIfPresent(Int.self, forKey: .totalInputTokens)
+        let systemOneInputTokens = try container.decodeIfPresent(Int.self, forKey: .inputTokens)
+        let googleOutputTokens = try container.decodeIfPresent(Int.self, forKey: .totalOutputTokens)
+        let systemOneOutputTokens = try container.decodeIfPresent(Int.self, forKey: .outputTokens)
+
+        totalInputTokens = googleInputTokens ?? systemOneInputTokens ?? 0
+        initialInputTokens = try container.decodeIfPresent(Int.self, forKey: .initialInputTokens)
+        inputTokensByModality = try container.decodeIfPresent([ModalityTokens].self, forKey: .inputTokensByModality)
+        totalCachedTokens = try container.decodeIfPresent(Int.self, forKey: .totalCachedTokens)
+        cachedTokensByModality = try container.decodeIfPresent([ModalityTokens].self, forKey: .cachedTokensByModality)
+        totalOutputTokens = googleOutputTokens ?? systemOneOutputTokens ?? 0
+        outputTokensByModality = try container.decodeIfPresent([ModalityTokens].self, forKey: .outputTokensByModality)
+        totalToolUseTokens = try container.decodeIfPresent(Int.self, forKey: .totalToolUseTokens)
+        toolUseTokensByModality = try container.decodeIfPresent([ModalityTokens].self, forKey: .toolUseTokensByModality)
+        totalThoughtTokens = try container.decodeIfPresent(Int.self, forKey: .totalThoughtTokens)
+        totalTokens = try container.decodeIfPresent(Int.self, forKey: .totalTokens)
+        groundingToolCount = try container.decodeIfPresent([GroundingToolCount].self, forKey: .groundingToolCount)
+        cost = try container.decodeIfPresent(Double.self, forKey: .cost)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(totalInputTokens, forKey: .totalInputTokens)
+        try container.encodeIfPresent(initialInputTokens, forKey: .initialInputTokens)
+        try container.encodeIfPresent(inputTokensByModality, forKey: .inputTokensByModality)
+        try container.encodeIfPresent(totalCachedTokens, forKey: .totalCachedTokens)
+        try container.encodeIfPresent(cachedTokensByModality, forKey: .cachedTokensByModality)
+        try container.encodeIfPresent(totalOutputTokens, forKey: .totalOutputTokens)
+        try container.encodeIfPresent(outputTokensByModality, forKey: .outputTokensByModality)
+        try container.encodeIfPresent(totalToolUseTokens, forKey: .totalToolUseTokens)
+        try container.encodeIfPresent(toolUseTokensByModality, forKey: .toolUseTokensByModality)
+        try container.encodeIfPresent(totalThoughtTokens, forKey: .totalThoughtTokens)
+        try container.encodeIfPresent(totalTokens, forKey: .totalTokens)
+        try container.encodeIfPresent(groundingToolCount, forKey: .groundingToolCount)
+        try container.encodeIfPresent(cost, forKey: .cost)
     }
 }
 

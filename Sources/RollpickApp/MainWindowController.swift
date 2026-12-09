@@ -170,19 +170,34 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             presentMessage("Open a photo folder before scanning.", title: "No folder open")
             return
         }
-        guard let apiKey = APIKeyStore.resolvedKey() else {
+        let provider = APISettingsStore.provider
+        let endpointURL: URL
+        do {
+            endpointURL = try APISettingsStore.endpointURL(provider: provider)
+        } catch {
+            presentError(error, title: "Invalid Decisions endpoint")
+            presentAPIKeySheet()
+            return
+        }
+        let apiKey = APIKeyStore.resolvedKey(provider: provider) ?? ""
+        if apiKey.isEmpty, !APISettingsStore.allowsEmptyKey(provider: provider, endpointURL: endpointURL) {
             presentAPIKeySheet()
             return
         }
         do {
             let cache = try ensureAnswerCache()
-            startGeminiScan(apiKey: apiKey, cache: cache)
+            startDecisionsScan(provider: provider, endpointURL: endpointURL, apiKey: apiKey, cache: cache)
         } catch {
             presentError(error, title: "Answer cache could not be opened")
         }
     }
 
-    private func startGeminiScan(apiKey: String, cache: SQLiteAnswerCache) {
+    private func startDecisionsScan(
+        provider: AppDecisionsProvider,
+        endpointURL: URL,
+        apiKey: String,
+        cache: SQLiteAnswerCache
+    ) {
         cullTask?.cancel()
         cullGeneration += 1
         let generation = cullGeneration
@@ -190,7 +205,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         showProgress(indeterminate: false)
         scanProgressIndicator.doubleValue = 0
         scanProgressIndicator.maxValue = Double(max(1, store.assets.count))
-        window?.subtitle = "Scanning with Gemini…"
+        window?.subtitle = "Scanning with \(provider.title)…"
 
         let assets = store.assets
         let rubric = store.rubric
@@ -203,9 +218,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                 self.finishCull(generation: generation)
             }
             do {
+                let modelOverride = APISettingsStore.effectiveModelOverride(
+                    provider: provider,
+                    rubricModel: rubric.model
+                )
                 let engine = CullEngine(
                     renditionExtractor: ImageIORenditionExtractor(),
-                    decisionsClient: DecisionsAPIClient(apiKey: apiKey),
+                    decisionsClient: DecisionsAPIClient(
+                        apiKey: apiKey,
+                        baseURL: endpointURL,
+                        wireFormat: provider.wireFormat,
+                        endpointURL: endpointURL,
+                        authMode: provider.authMode,
+                        modelOverride: modelOverride
+                    ),
                     answerCache: cache,
                     featurePrintExtractor: nil,
                     maximumPixelSize: 1_600
@@ -229,7 +255,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                 if error is CancellationError {
                     return
                 }
-                self.presentError(error, title: "Gemini scan failed")
+                self.presentError(error, title: "AI scan failed")
                 self.window?.subtitle = ""
             }
         }
@@ -240,7 +266,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             return
         }
         guard !store.evaluatedRowsForOutput.isEmpty else {
-            presentMessage("Scan with Gemini or flag at least one photo before applying outputs.", title: "Nothing to apply")
+            presentMessage("Run AI Cull or flag at least one photo before applying outputs.", title: "Nothing to apply")
             return
         }
         let sheet = ApplySheetController(store: store)
@@ -420,7 +446,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             item.view = filterControl
         case ToolbarItemID.scan:
             item.label = "AI Cull"
-            item.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Scan with Gemini")
+            item.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Run AI Cull")
             item.target = self
             item.action = #selector(toolbarScanAction(_:))
         case ToolbarItemID.progress:
@@ -432,8 +458,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             item.target = self
             item.action = #selector(toolbarApplyAction(_:))
         case ToolbarItemID.apiKey:
-            item.label = "API Key"
-            item.image = NSImage(systemSymbolName: "key", accessibilityDescription: "Gemini API Key")
+            item.label = "API Settings"
+            item.image = NSImage(systemSymbolName: "key", accessibilityDescription: "Decisions API Settings")
             item.target = self
             item.action = #selector(toolbarAPIKeyAction(_:))
         default:

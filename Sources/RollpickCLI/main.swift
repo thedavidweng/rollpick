@@ -34,7 +34,7 @@ enum RollpickCLI {
         } catch let error as DecisionsAPIError {
             switch error {
             case let .paymentRequired(message):
-                CLIFormat.stderr("error: Gemini Decisions API payment required: \(message)")
+                CLIFormat.stderr("error: Decisions API payment required: \(message)")
                 CLIFormat.stderr("Restore billing or quota for the configured API key, then rerun the command.")
                 Foundation.exit(CLIExitCode.paymentRequired.rawValue)
             default:

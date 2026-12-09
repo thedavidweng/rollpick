@@ -20,7 +20,7 @@ enum CLIError: Error, LocalizedError {
         case let .usage(message), let .runtime(message):
             message
         case .missingAPIKey:
-            "missing Gemini Decisions API key; pass --api-key or set GEMINI_DECISION_API_KEY or GEMINI_API_KEY"
+            "missing API key for the selected provider; pass --api-key or set the provider environment variable documented in rollpick help scan"
         case let .conflictingFlags(first, second):
             "--\(first) cannot be used together with --\(second)"
         }
@@ -109,6 +109,9 @@ enum CLIParser {
                 "decode-concurrency",
                 "network-concurrency",
                 "api-key",
+                "provider",
+                "endpoint",
+                "model",
             ],
             flagOptions: ["burst", "no-burst", "json"]
         ),
@@ -264,7 +267,7 @@ enum CLIParser {
             Usage:
               rollpick scan <dir> [options]
 
-            Scan <dir>, cluster bursts, evaluate photos through the Gemini Decisions API, and write a CullReport.
+            Scan <dir>, cluster bursts, evaluate photos through the configured Decisions API provider, and write a CullReport.
 
             Options:
               --rubric <path>              Rubric JSON (default: repository rubric or built-in default)
@@ -276,7 +279,14 @@ enum CLIParser {
               --burst-gap <sec>            Maximum capture-time gap within a burst (default: 2.5)
               --decode-concurrency <int>   Concurrent image decodes (default: 4)
               --network-concurrency <int>  Concurrent API requests (default: 16)
-              --api-key <key>              Gemini API key; prefer GEMINI_DECISION_API_KEY or GEMINI_API_KEY
+              --provider <name>            google, openrouter, or systemone (default: google)
+              --endpoint <url>             Decisions endpoint URL (provider default when omitted)
+              --model <id>                 Override the model ID from the rubric
+              --api-key <key>              Provider API key. Environment fallback order:
+                                           google: GEMINI_API_KEY, GEMINI_DECISION_API_KEY
+                                           openrouter: OPENROUTER_API_KEY
+                                           systemone: ROLLPICK_API_KEY, OPENROUTER_API_KEY
+                                           systemone also accepts no key for 127.0.0.1 or localhost endpoints
               --json                       Print a compact machine-readable summary
             """
         case .report:

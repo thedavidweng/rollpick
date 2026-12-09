@@ -14,6 +14,8 @@ private struct ScanSummaryOutput: Codable {
     let cacheHits: Int
     let apiCalls: Int
     let totalInputTokens: Int
+    let totalOutputTokens: Int
+    let totalCost: Double?
     let cacheEntryCount: Int
     let elapsedMilliseconds: Double
     let reportPath: String
@@ -121,6 +123,59 @@ private final class ProgressRecorder: @unchecked Sendable {
     }
 }
 
+private enum ScanProvider: String {
+    case google
+    case openRouter = "openrouter"
+    case systemOne = "systemone"
+
+    var wireFormat: DecisionsWireFormat {
+        switch self {
+        case .google:
+            .googleNative
+        case .openRouter, .systemOne:
+            .systemOne
+        }
+    }
+
+    var authMode: DecisionsAuthMode {
+        switch self {
+        case .google:
+            .googleAPIKeyHeader
+        case .openRouter, .systemOne:
+            .bearerToken
+        }
+    }
+
+    var defaultEndpointURL: URL {
+        switch self {
+        case .google:
+            URL(string: "https://generativelanguage.googleapis.com/v1beta/decisions")!
+        case .openRouter, .systemOne:
+            URL(string: "https://openrouter.ai/api/alpha/decisions")!
+        }
+    }
+
+    var environmentKeys: [String] {
+        switch self {
+        case .google:
+            ["GEMINI_API_KEY", "GEMINI_DECISION_API_KEY"]
+        case .openRouter:
+            ["OPENROUTER_API_KEY"]
+        case .systemOne:
+            ["ROLLPICK_API_KEY", "OPENROUTER_API_KEY"]
+        }
+    }
+
+    func defaultModelOverride(rubricModel: String) -> String? {
+        switch self {
+        case .google, .systemOne:
+            nil
+        case .openRouter:
+            rubricModel == "gemini-decision-1" ? "google/gemini-decision-1" : nil
+        }
+    }
+}
+
 enum CLICommands {
     static func run(_ command: ParsedCommand) async throws -> CLIExitCode {
         switch command.kind {
@@ -145,13 +200,10 @@ enum CLICommands {
         let networkConcurrency = try command.integerValue("network-concurrency", default: 16)
         let burstEnabled = !command.hasFlag("no-burst")
         let rubric = try RubricResolver.load(path: command.stringValue("rubric"))
-        let environment = ProcessInfo.processInfo.environment
-        let rawAPIKey = command.stringValue("api-key")
-            ?? environment["GEMINI_DECISION_API_KEY"]
-            ?? environment["GEMINI_API_KEY"]
-        guard let apiKey = rawAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
-            throw CLIError.missingAPIKey
-        }
+        let provider = try scanProvider(for: command)
+        let endpointURL = try scanEndpointURL(for: command, provider: provider)
+        let apiKey = try resolveAPIKey(for: command, provider: provider, endpointURL: endpointURL)
+        let modelOverride = command.stringValue("model") ?? provider.defaultModelOverride(rubricModel: rubric.model)
 
         let started = ContinuousClock.now
         let scannedAssets = try DirectoryScanner().scan(rootURL: rootURL)
@@ -182,7 +234,15 @@ enum CLICommands {
         )
 
         let transport = URLSessionHTTPTransport(maximumConnectionsPerHost: networkConcurrency)
-        let decisionsClient = DecisionsAPIClient(apiKey: apiKey, transport: transport)
+        let decisionsClient = DecisionsAPIClient(
+            apiKey: apiKey,
+            baseURL: endpointURL,
+            wireFormat: provider.wireFormat,
+            endpointURL: endpointURL,
+            authMode: provider.authMode,
+            modelOverride: modelOverride,
+            transport: transport
+        )
         let answerCache = try SQLiteAnswerCache(path: cacheURL.path)
         let engine = CullEngine(
             renditionExtractor: ImageIORenditionExtractor(),
@@ -206,6 +266,9 @@ enum CLICommands {
         let apiCalls = progress?.apiCalls ?? 0
         let totalInputTokens = progress?.totalInputTokens
             ?? report.evaluations.reduce(0) { $0 + ($1.tokenUsage?.totalInputTokens ?? 0) }
+        let totalOutputTokens = progress?.totalOutputTokens
+            ?? report.evaluations.reduce(0) { $0 + ($1.tokenUsage?.totalOutputTokens ?? 0) }
+        let totalCost = progress?.totalCost
         let verdicts = verdictCounts(for: report)
 
         if command.hasFlag("json") {
@@ -217,6 +280,8 @@ enum CLICommands {
                     cacheHits: cacheHits,
                     apiCalls: apiCalls,
                     totalInputTokens: totalInputTokens,
+                    totalOutputTokens: totalOutputTokens,
+                    totalCost: totalCost,
                     cacheEntryCount: cacheStats.entryCount,
                     elapsedMilliseconds: elapsedMs,
                     reportPath: reportURL.path,
@@ -231,9 +296,64 @@ enum CLICommands {
             print("Cache: \(cacheURL.path) (\(cacheStats.entryCount) entries)")
             print("Bursts: \(burstGroups.count)")
             print("Picks: \(verdicts.pick)  Review: \(verdicts.review)  Rejects: \(verdicts.reject)")
-            print("Cache hits: \(cacheHits)  API calls: \(apiCalls)  Input tokens: \(totalInputTokens)")
+            print(
+                "Cache hits: \(cacheHits)  API calls: \(apiCalls)  Input tokens: \(totalInputTokens)  "
+                    + "Output tokens: \(totalOutputTokens)  Cost: \(totalCost.map { CLIFormat.decimal($0, digits: 6) } ?? "unknown")"
+            )
         }
         return .success
+    }
+
+    private static func scanProvider(for command: ParsedCommand) throws -> ScanProvider {
+        guard let rawValue = command.stringValue("provider") else {
+            return .google
+        }
+        guard let provider = ScanProvider(rawValue: rawValue) else {
+            throw CLIError.usage("--provider must be google, openrouter, or systemone; got \(rawValue)")
+        }
+        return provider
+    }
+
+    private static func scanEndpointURL(for command: ParsedCommand, provider: ScanProvider) throws -> URL {
+        let rawValue = command.stringValue("endpoint") ?? provider.defaultEndpointURL.absoluteString
+        guard let url = URL(string: rawValue),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            url.host != nil
+        else {
+            throw CLIError.usage("--endpoint must be an absolute http or https URL; got \(rawValue)")
+        }
+        return url
+    }
+
+    private static func resolveAPIKey(for command: ParsedCommand, provider: ScanProvider, endpointURL: URL) throws -> String {
+        let environment = ProcessInfo.processInfo.environment
+        if let apiKey = normalizedSecret(command.stringValue("api-key")) {
+            return apiKey
+        }
+        for environmentKey in provider.environmentKeys {
+            if let apiKey = normalizedSecret(environment[environmentKey]) {
+                return apiKey
+            }
+        }
+        if provider == .systemOne, isLocalhostEndpoint(endpointURL) {
+            return ""
+        }
+        throw CLIError.missingAPIKey
+    }
+
+    private static func normalizedSecret(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func isLocalhostEndpoint(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else {
+            return false
+        }
+        return host == "127.0.0.1" || host == "localhost"
     }
 
     private static func report(_ command: ParsedCommand) throws -> CLIExitCode {

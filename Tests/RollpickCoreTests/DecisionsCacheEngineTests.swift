@@ -76,6 +76,148 @@ struct DecisionsCacheEngineTests {
         #expect(choiceCriteria.keys.contains("tie"))
     }
 
+
+    @Test func systemOneClientSendsExactWireJSONAndBearerAuth() async throws {
+        let responseBody = Data(#"{"answers":{},"usage":{"input_tokens":9,"output_tokens":0,"cost":0.000001}}"#.utf8)
+        let transport = MockHTTPTransport(responses: [.init(statusCode: 200, body: responseBody)])
+        let endpointURL = try #require(URL(string: "http://127.0.0.1:8080/v1/systemone"))
+        let client = DecisionsAPIClient.systemOne(
+            endpointURL: endpointURL,
+            apiKey: "system-one-key",
+            model: "openrouter/google/gemini-decision-1",
+            transport: transport
+        )
+        let jpegData = Data([0x01, 0x02, 0x03])
+        let request = CreateDecisionRequest(
+            model: "unqualified-model",
+            input: [
+                .text("Photo A"),
+                .image(data: jpegData, resolution: .high),
+                .image(data: jpegData, resolution: .medium),
+                .image(data: jpegData, resolution: .low),
+                .image(data: jpegData, resolution: .ultraHigh),
+            ],
+            questions: [
+                "gate": .noul(
+                    instructions: "Is this a technical failure?",
+                    criteria: NoulCriteria(
+                        trueDescription: "The defect is present.",
+                        falseDescription: "The defect is absent."
+                    )
+                ),
+                "choice": .choice(
+                    instructions: "Choose the strongest frame.",
+                    criteria: ["A": "Choose Photo A.", "tie": "Choose tie."]
+                ),
+                "score": .score(
+                    instructions: "Rate composition.",
+                    criteria: ["poor", "strong"]
+                ),
+            ]
+        )
+
+        let response = try await client.createDecision(request)
+
+        #expect(response.usage?.totalInputTokens == 9)
+        #expect(response.usage?.totalOutputTokens == 0)
+        #expect(response.usage?.cost == 0.000001)
+        let recorded = try #require(await transport.requests().first)
+        #expect(recorded.method == "POST")
+        #expect(recorded.url == endpointURL)
+        #expect(recorded.authorization == "Bearer system-one-key")
+        #expect(recorded.apiKey == nil)
+        #expect(recorded.contentType == "application/json")
+
+        let object = try #require(JSONSerialization.jsonObject(with: recorded.body) as? [String: Any])
+        #expect(object["model"] as? String == "openrouter/google/gemini-decision-1")
+        #expect(object["input"] == nil)
+        let state = try #require(object["state"] as? [Any])
+        #expect(state.count == 5)
+        #expect(state[0] as? String == "Photo A")
+
+        let expectedDataURL = "data:image/jpeg;base64,\(jpegData.base64EncodedString())"
+        let highImage = try #require(state[1] as? [String: Any])
+        #expect(highImage["type"] as? String == "image_url")
+        let highImageURL = try #require(highImage["image_url"] as? [String: Any])
+        #expect(highImageURL["url"] as? String == expectedDataURL)
+        #expect(highImageURL["detail"] as? String == "high")
+
+        let mediumImage = try #require(state[2] as? [String: Any])
+        let mediumImageURL = try #require(mediumImage["image_url"] as? [String: Any])
+        #expect(mediumImageURL["url"] as? String == expectedDataURL)
+        #expect(mediumImageURL["detail"] == nil)
+
+        let lowImage = try #require(state[3] as? [String: Any])
+        let lowImageURL = try #require(lowImage["image_url"] as? [String: Any])
+        #expect(lowImageURL["detail"] as? String == "low")
+
+        let ultraHighImage = try #require(state[4] as? [String: Any])
+        let ultraHighImageURL = try #require(ultraHighImage["image_url"] as? [String: Any])
+        #expect(ultraHighImageURL["detail"] == nil)
+
+        let questions = try #require(object["questions"] as? [String: Any])
+        let gate = try #require(questions["gate"] as? [String: Any])
+        #expect(gate["type"] as? String == "noul")
+        let gateCriteria = try #require(gate["criteria"] as? [String: Any])
+        #expect(gateCriteria["true"] as? String == "The defect is present.")
+        #expect(gateCriteria["false"] as? String == "The defect is absent.")
+        #expect(gateCriteria["true_description"] == nil)
+        #expect(gateCriteria["false_description"] == nil)
+
+        let choice = try #require(questions["choice"] as? [String: Any])
+        #expect(choice["type"] as? String == "choice")
+        #expect(choice["criteria"] as? [String: String] == ["A": "Choose Photo A.", "tie": "Choose tie."])
+        let score = try #require(questions["score"] as? [String: Any])
+        #expect(score["type"] as? String == "score")
+        #expect(score["criteria"] as? [String] == ["poor", "strong"])
+    }
+
+    @Test func openRouterUsageAliasesAndCostDecode() throws {
+        let body = Data(
+            #"{"answers":{},"usage":{"cost":2.48e-05,"cost_details":{"upstream_inference_cost":2.48e-05},"input_tokens":248,"is_byok":false,"output_tokens":0}}"#.utf8
+        )
+
+        let response = try JSONDecoder().decode(CreateDecisionResponse.self, from: body)
+
+        #expect(response.usage?.totalInputTokens == 248)
+        #expect(response.usage?.totalOutputTokens == 0)
+        #expect(response.usage?.cost == 2.48e-05)
+    }
+
+    @Test func googleNativeWireBytesRemainExact() async throws {
+        let responseBody = Data(#"{"answers":{}}"#.utf8)
+        let transport = MockHTTPTransport(responses: [.init(statusCode: 200, body: responseBody)])
+        let client = DecisionsAPIClient(
+            apiKey: "test-api-key",
+            baseURL: try #require(URL(string: "https://unit.test")),
+            transport: transport,
+            maxRetries: 0,
+            baseRetryDelay: 0
+        )
+        let request = CreateDecisionRequest(
+            model: "test-model",
+            input: [
+                .text("Photo A"),
+                .image(data: Data([0x01, 0x02]), resolution: .high),
+            ],
+            questions: [
+                "gate": .noul(
+                    instructions: "Is this a technical failure?",
+                    criteria: NoulCriteria(trueDescription: "true text", falseDescription: "false text")
+                )
+            ]
+        )
+
+        _ = try await client.createDecision(request)
+
+        let recorded = try #require(await transport.requests().first)
+        let expectedBody = try JSONEncoder().encode(request)
+        #expect(try canonicalJSONData(recorded.body) == canonicalJSONData(expectedBody))
+        #expect(recorded.url?.absoluteString == "https://unit.test/v1beta/decisions")
+        #expect(recorded.apiKey == "test-api-key")
+        #expect(recorded.authorization == nil)
+    }
+
     @Test func paymentRequiredThrowsImmediatelyWithoutRetrying() async throws {
         let errorBody = Data(#"{"error":{"message":"Payment is required"}}"#.utf8)
         let transport = MockHTTPTransport(
@@ -178,6 +320,56 @@ struct DecisionsCacheEngineTests {
 
         await cache.purge()
         #expect(await cache.stats().entryCount == 0)
+    }
+
+
+    @Test func systemOneCacheKeysDoNotCollideWithGoogleNativeAndEmptyKeyOmitsAuth() async throws {
+        let googleTransport = MockHTTPTransport { request in
+            try makeAutomaticDecisionResponse(for: request, selectedChoice: "B")
+        }
+        let systemOneTransport = MockHTTPTransport { request in
+            try makeAutomaticSystemOneDecisionResponse(for: request, selectedChoice: "B")
+        }
+        let cache = try SQLiteAnswerCache(path: ":memory:")
+        let googleEngine = CullEngine(
+            renditionExtractor: StaticRenditionExtractor(),
+            decisionsClient: DecisionsAPIClient(
+                apiKey: "google-key",
+                baseURL: try #require(URL(string: "https://unit.test")),
+                transport: googleTransport,
+                maxRetries: 0,
+                baseRetryDelay: 0
+            ),
+            answerCache: cache,
+            maxDecodeConcurrency: 1,
+            maxNetworkConcurrency: 1
+        )
+        let systemOneClient = DecisionsAPIClient.systemOne(
+            endpointURL: try #require(URL(string: "http://127.0.0.1:8080/v1/systemone")),
+            apiKey: "",
+            model: "test-model",
+            transport: systemOneTransport
+        )
+        let systemOneEngine = CullEngine(
+            renditionExtractor: StaticRenditionExtractor(),
+            decisionsClient: systemOneClient,
+            answerCache: cache,
+            maxDecodeConcurrency: 1,
+            maxNetworkConcurrency: 1
+        )
+        let asset = makeAsset(stem: "wire-cache-frame")
+        let rubric = makeTestRubric()
+
+        _ = try await googleEngine.cull(assets: [asset], rubric: rubric)
+        _ = try await systemOneEngine.cull(assets: [asset], rubric: rubric)
+        _ = try await systemOneEngine.cull(assets: [asset], rubric: rubric)
+
+        #expect(await googleTransport.callCount() == 1)
+        #expect(await systemOneTransport.callCount() == 1)
+        #expect(await cache.stats().entryCount == 4)
+        let systemOneRequest = try #require(await systemOneTransport.requests().first)
+        #expect(systemOneRequest.authorization == nil)
+        #expect(systemOneRequest.apiKey == nil)
     }
 
     @Test func evaluatorHardGatesConfidenceAndReevaluationAreDeterministic() throws {
@@ -460,6 +652,7 @@ private actor MockHTTPTransport: HTTPTransport {
         let url: URL?
         let method: String?
         let apiKey: String?
+        let authorization: String?
         let contentType: String?
         let body: Data
     }
@@ -498,6 +691,7 @@ private actor MockHTTPTransport: HTTPTransport {
                 url: request.url,
                 method: request.httpMethod,
                 apiKey: request.value(forHTTPHeaderField: "x-goog-api-key"),
+                authorization: request.value(forHTTPHeaderField: "Authorization"),
                 contentType: request.value(forHTTPHeaderField: "Content-Type"),
                 body: request.httpBody ?? Data()
             )
@@ -522,6 +716,43 @@ private actor MockHTTPTransport: HTTPTransport {
     func requests() -> [RecordedRequest] {
         recordedRequests
     }
+}
+
+private func makeAutomaticSystemOneDecisionResponse(
+    for request: URLRequest,
+    selectedChoice: String
+) throws -> (Data, HTTPURLResponse) {
+    let object = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+    let questions = object?["questions"] as? [String: [String: Any]] ?? [:]
+    var answers: [String: DecisionAnswer] = [:]
+    for (questionID, question) in questions {
+        switch question["type"] as? String {
+        case "noul":
+            answers[questionID] = .noul(noul: 0.1, confidence: 0.95)
+        case "score":
+            answers[questionID] = .score(
+                score: 3.5,
+                probabilities: ["3": 1],
+                legend: ["3": "strong"],
+                confidence: 0.95
+            )
+        case "choice":
+            answers[questionID] = .choice(
+                choice: selectedChoice,
+                probabilities: [selectedChoice: 1],
+                confidence: 0.95
+            )
+        default:
+            continue
+        }
+    }
+    let body = try JSONEncoder().encode(
+        CreateDecisionResponse(
+            answers: answers,
+            usage: DecisionUsage(totalInputTokens: 7, totalOutputTokens: 2, totalTokens: 9)
+        )
+    )
+    return (body, makeHTTPURLResponse(url: request.url, statusCode: 200))
 }
 
 private func makeAutomaticDecisionResponse(
@@ -556,6 +787,11 @@ private func makeAutomaticDecisionResponse(
         )
     )
     return (body, makeHTTPURLResponse(url: request.url, statusCode: 200))
+}
+
+private func canonicalJSONData(_ data: Data) throws -> Data {
+    let object = try JSONSerialization.jsonObject(with: data)
+    return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
 }
 
 private func makeHTTPURLResponse(url: URL?, statusCode: Int, headers: [String: String] = [:]) -> HTTPURLResponse {

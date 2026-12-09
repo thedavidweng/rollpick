@@ -18,6 +18,7 @@ enum AnswerBreakdownLoader {
         rubric: RubricConfig,
         cache: SQLiteAnswerCache,
         apiVersion: String,
+        model: String,
         maximumPixelSize: Int
     ) async -> PhotoAIBreakdown? {
         let extractor = ImageIORenditionExtractor()
@@ -38,7 +39,8 @@ enum AnswerBreakdownLoader {
                 renditionSHA256: rendition.sha256Hex,
                 rubric: rubric,
                 questionHash: questionCacheKey,
-                apiVersion: apiVersion
+                apiVersion: apiVersion,
+                model: model
             )
             if let answer = try? await cache.cachedAnswer(forKey: key), case let .noul(noul, confidence) = answer {
                 gates.append(QuestionBreakdown(id: gate.id, value: noul, confidence: confidence))
@@ -56,7 +58,8 @@ enum AnswerBreakdownLoader {
                 renditionSHA256: rendition.sha256Hex,
                 rubric: rubric,
                 questionHash: questionCacheKey,
-                apiVersion: apiVersion
+                apiVersion: apiVersion,
+                model: model
             )
             if let answer = try? await cache.cachedAnswer(forKey: key), case let .score(rawScore, _, _, confidence) = answer {
                 let maximumScore = max(1, score.levels.count - 1)
@@ -78,11 +81,12 @@ enum AnswerBreakdownLoader {
         renditionSHA256: String,
         rubric: RubricConfig,
         questionHash: String,
-        apiVersion: String
+        apiVersion: String,
+        model: String
     ) -> String {
         SQLiteAnswerCache.makeCacheKey(
             renditionSHA256: renditionSHA256,
-            model: rubric.model,
+            model: model,
             apiVersion: apiVersion,
             resolution: rubric.resolution,
             canonicalQuestionHash: questionHash
@@ -172,11 +176,16 @@ final class InspectorViewController: NSViewController {
                 guard let self else {
                     return
                 }
+                let provider = APISettingsStore.provider
                 let loaded = await AnswerBreakdownLoader.load(
                     asset: row.asset,
                     rubric: self.store.rubric,
                     cache: cache,
-                    apiVersion: "v1beta",
+                    apiVersion: APISettingsStore.cacheAPIVersion(provider: provider),
+                    model: APISettingsStore.effectiveModelOverride(
+                        provider: provider,
+                        rubricModel: self.store.rubric.model
+                    ) ?? self.store.rubric.model,
                     maximumPixelSize: 1_600
                 )
                 guard !Task.isCancelled, self.selectedRow?.asset.captureStem == row.asset.captureStem else {

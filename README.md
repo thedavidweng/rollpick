@@ -1,6 +1,6 @@
 # Rollpick
 
-Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large shoots. It pairs local asset indexing with the Gemini Decisions API (`gemini-decision-1`) to rank frames, reject technical failures, and choose burst champions without moving or rewriting your originals.
+Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large shoots. It pairs local asset indexing with Gemini Decisions-compatible providers to rank frames, reject technical failures, and choose burst champions without moving or rewriting your originals.
 
 ## Principles
 
@@ -12,7 +12,7 @@ Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large
 
 ## Repository layout
 
-- `Sources/RollpickCore` — shared models, Decisions API v1beta wire contracts, rubric loader, cache and output protocols
+- `Sources/RollpickCore` — shared models, Google-native and System One Decisions wire contracts, rubric loader, cache and output protocols
 - `Sources/RollpickCLI` — `rollpick` command-line executable
 - `Sources/RollpickApp` — native macOS app shell (pure AppKit, no SwiftUI)
 - `Tests/RollpickCoreTests` — contract tests
@@ -26,9 +26,40 @@ mise run gate
 
 The gate builds and tests with warnings as errors and verifies that `RollpickApp` contains no SwiftUI imports.
 
+## Decisions providers
+
+`rollpick scan` defaults to Google AI Studio's native wire format:
+
+```sh
+rollpick scan <dir> --provider google
+```
+
+Google keys resolve in this order: `--api-key`, `GEMINI_API_KEY`, then `GEMINI_DECISION_API_KEY`.
+
+OpenRouter uses the System One-compatible wire format, bearer authentication, endpoint `https://openrouter.ai/api/alpha/decisions`, and the `google/gemini-decision-1` model for the default rubric:
+
+```sh
+rollpick scan <dir> --provider openrouter
+```
+
+OpenRouter keys resolve from `--api-key` or `OPENROUTER_API_KEY`.
+
+Custom System One-compatible endpoints use the same wire format and can be configured explicitly:
+
+```sh
+rollpick scan <dir> \
+  --provider systemone \
+  --endpoint <endpoint-url> \
+  --model <provider/model-id>
+```
+
+System One keys resolve in this order: `--api-key`, `ROLLPICK_API_KEY`, then `OPENROUTER_API_KEY`. A key may be omitted only when the endpoint host is `127.0.0.1` or `localhost`. Use `--model <id>` with any provider to override the rubric's model ID.
+
+The macOS app's API Settings sheet stores provider, endpoint, and model choices in `UserDefaults`; API keys remain in Keychain and are never displayed after entry.
+
 ## Status
 
-Rollpick is an early public preview. The scanner, rendition pipeline, cache, culling engine, metadata writers, headless CLI, and pure AppKit app compile and are covered by contract tests. Gemini Decisions API scans require a user-provided API key.
+Rollpick is an early public preview. The scanner, rendition pipeline, cache, culling engine, metadata writers, headless CLI, and pure AppKit app compile and are covered by contract tests. Hosted Decisions API scans generally require a user-provided API key; local System One-compatible endpoints may not.
 
 ## License
 
