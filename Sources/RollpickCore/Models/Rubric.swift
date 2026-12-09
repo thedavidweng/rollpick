@@ -1,0 +1,244 @@
+import CryptoKit
+import Foundation
+
+public struct RubricConfig: Codable, Equatable, Sendable {
+    public let version: String
+    public let model: String
+    public let resolution: MediaResolution
+    public let hardGates: [NoulQuestionSpec]
+    public let aestheticScores: [ScoreQuestionSpec]
+    public let burstComparison: ChoiceQuestionSpec
+    public let thresholds: ThresholdPolicy
+
+    public init(
+        version: String,
+        model: String,
+        resolution: MediaResolution,
+        hardGates: [NoulQuestionSpec],
+        aestheticScores: [ScoreQuestionSpec],
+        burstComparison: ChoiceQuestionSpec,
+        thresholds: ThresholdPolicy
+    ) {
+        self.version = version
+        self.model = model
+        self.resolution = resolution
+        self.hardGates = hardGates
+        self.aestheticScores = aestheticScores
+        self.burstComparison = burstComparison
+        self.thresholds = thresholds
+    }
+}
+
+public struct NoulQuestionSpec: Codable, Equatable, Sendable {
+    public let id: String
+    public let instructions: String
+    public let criteria: NoulCriteria
+    public let threshold: Double
+
+    public init(id: String, instructions: String, criteria: NoulCriteria, threshold: Double) {
+        self.id = id
+        self.instructions = instructions
+        self.criteria = criteria
+        self.threshold = threshold
+    }
+}
+
+public struct ScoreQuestionSpec: Codable, Equatable, Sendable {
+    public let id: String
+    public let instructions: String
+    public let weight: Double
+    public let levels: [ScoreLevelSpec]
+
+    public init(id: String, instructions: String, weight: Double, levels: [ScoreLevelSpec]) {
+        self.id = id
+        self.instructions = instructions
+        self.weight = weight
+        self.levels = levels
+    }
+}
+
+public struct ScoreLevelSpec: Codable, Equatable, Sendable {
+    public let score: Int
+    public let description: String
+
+    public init(score: Int, description: String) {
+        self.score = score
+        self.description = description
+    }
+}
+
+public struct ChoiceQuestionSpec: Codable, Equatable, Sendable {
+    public let id: String
+    public let instructions: String
+    public let minimumFrames: Int
+    public let maximumFrames: Int
+    public let tieBreakers: [String]
+
+    public init(
+        id: String,
+        instructions: String,
+        minimumFrames: Int,
+        maximumFrames: Int,
+        tieBreakers: [String]
+    ) {
+        self.id = id
+        self.instructions = instructions
+        self.minimumFrames = minimumFrames
+        self.maximumFrames = maximumFrames
+        self.tieBreakers = tieBreakers
+    }
+}
+
+public struct ThresholdPolicy: Codable, Equatable, Sendable {
+    public let hardRejectThreshold: Double
+    public let minConfidence: Double
+    public let pickMinScore: Double
+    public let reviewMinScore: Double
+    public let starCutoffs: StarRatingCutoffs
+
+    public init(
+        hardRejectThreshold: Double,
+        minConfidence: Double,
+        pickMinScore: Double,
+        reviewMinScore: Double,
+        starCutoffs: StarRatingCutoffs
+    ) {
+        self.hardRejectThreshold = hardRejectThreshold
+        self.minConfidence = minConfidence
+        self.pickMinScore = pickMinScore
+        self.reviewMinScore = reviewMinScore
+        self.starCutoffs = starCutoffs
+    }
+}
+
+public struct StarRatingCutoffs: Codable, Equatable, Sendable {
+    public let one: Double
+    public let two: Double
+    public let three: Double
+    public let four: Double
+    public let five: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case one = "1"
+        case two = "2"
+        case three = "3"
+        case four = "4"
+        case five = "5"
+    }
+
+    public init(one: Double, two: Double, three: Double, four: Double, five: Double) {
+        self.one = one
+        self.two = two
+        self.three = three
+        self.four = four
+        self.five = five
+    }
+}
+
+public enum RubricLoaderError: Error, Equatable, Sendable {
+    case duplicateQuestionID(String)
+    case invalidNoulThreshold(String)
+    case invalidScoreLevels(String)
+    case invalidBurstFrameRange
+}
+
+public enum RubricLoader {
+    public static func load(url: URL) throws -> RubricConfig {
+        try load(data: Data(contentsOf: url))
+    }
+
+    public static func load(data: Data) throws -> RubricConfig {
+        let rubric = try JSONDecoder().decode(RubricConfig.self, from: data)
+        try validate(rubric)
+        return rubric
+    }
+
+    public static func canonicalQuestionHash(for question: NoulQuestionSpec) -> String {
+        sha256Hex(
+            canonical([
+                "noul",
+                question.id,
+                question.instructions,
+                question.criteria.trueDescription ?? "",
+                question.criteria.falseDescription ?? "",
+                "threshold:\(question.threshold.bitPattern)",
+            ])
+        )
+    }
+
+    public static func canonicalQuestionHash(for question: ScoreQuestionSpec) -> String {
+        var parts = [
+            "score",
+            question.id,
+            question.instructions,
+            "weight:\(question.weight.bitPattern)",
+        ]
+        for level in question.levels {
+            parts.append("level:\(level.score)")
+            parts.append(level.description)
+        }
+        return sha256Hex(canonical(parts))
+    }
+
+    public static func canonicalQuestionHash(for question: ChoiceQuestionSpec) -> String {
+        sha256Hex(
+            canonical(
+                [
+                    "choice",
+                    question.id,
+                    question.instructions,
+                    "minimum:\(question.minimumFrames)",
+                    "maximum:\(question.maximumFrames)",
+                ] + question.tieBreakers
+            )
+        )
+    }
+
+    public static func questionCacheKeys(for rubric: RubricConfig) -> [String: String] {
+        var keys: [String: String] = [:]
+        for question in rubric.hardGates {
+            keys[question.id] = "noul:\(canonicalQuestionHash(for: question))"
+        }
+        for question in rubric.aestheticScores {
+            keys[question.id] = "score:\(canonicalQuestionHash(for: question))"
+        }
+        keys[rubric.burstComparison.id] = "choice:\(canonicalQuestionHash(for: rubric.burstComparison))"
+        return keys
+    }
+
+    private static func validate(_ rubric: RubricConfig) throws {
+        var seen: Set<String> = []
+        for question in rubric.hardGates {
+            guard seen.insert(question.id).inserted else {
+                throw RubricLoaderError.duplicateQuestionID(question.id)
+            }
+            guard question.threshold >= 0, question.threshold < 0.99 else {
+                throw RubricLoaderError.invalidNoulThreshold(question.id)
+            }
+        }
+        for question in rubric.aestheticScores {
+            guard seen.insert(question.id).inserted else {
+                throw RubricLoaderError.duplicateQuestionID(question.id)
+            }
+            guard question.levels.count >= 2, question.levels.map(\.score) == Array(0..<question.levels.count) else {
+                throw RubricLoaderError.invalidScoreLevels(question.id)
+            }
+        }
+        guard seen.insert(rubric.burstComparison.id).inserted else {
+            throw RubricLoaderError.duplicateQuestionID(rubric.burstComparison.id)
+        }
+        guard rubric.burstComparison.minimumFrames >= 2,
+            rubric.burstComparison.maximumFrames >= rubric.burstComparison.minimumFrames
+        else {
+            throw RubricLoaderError.invalidBurstFrameRange
+        }
+    }
+
+    private static func canonical(_ parts: [String]) -> String {
+        parts.map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
+    }
+
+    private static func sha256Hex(_ string: String) -> String {
+        SHA256.hash(data: Data(string.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}

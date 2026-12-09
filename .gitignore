@@ -1,0 +1,11 @@
+.DS_Store
+
+# Xcode / SwiftPM
+*.xcodeproj
+.build/
+.swiftpm/
+DerivedData/
+
+# Rollpick local state
+.rollpick/
+*.sqlite*

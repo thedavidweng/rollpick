@@ -1,0 +1,22 @@
+[tools]
+hk = "2.11.0"
+
+[hooks]
+postinstall = "hk install --mise"
+
+[tasks.build]
+run = "swift build -Xswiftc -warnings-as-errors"
+
+[tasks.test]
+run = "swift test -Xswiftc -warnings-as-errors"
+
+[tasks.hygiene]
+run = """
+if rg --fixed-strings -n "import SwiftUI" Sources/RollpickApp; then
+  echo "RollpickApp must remain pure AppKit: remove every SwiftUI import" >&2
+  exit 1
+fi
+"""
+
+[tasks.gate]
+run = "mise run build ::: test ::: hygiene"
