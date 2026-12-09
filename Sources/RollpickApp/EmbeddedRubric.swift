@@ -124,9 +124,9 @@ enum EmbeddedRubric {
   "thresholds": {
     "hardRejectThreshold": 0.80,
     "minConfidence": 0.55,
-    "pickMinScore": 3.20,
-    "reviewMinScore": 2.10,
-    "starCutoffs": { "1": 0.75, "2": 1.50, "3": 2.40, "4": 3.10, "5": 3.70 }
+    "pickMinScore": 0.62,
+    "reviewMinScore": 0.48,
+    "starCutoffs": { "1": 0.32, "2": 0.44, "3": 0.54, "4": 0.64, "5": 0.74 }
   }
 }
 """#

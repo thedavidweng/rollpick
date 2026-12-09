@@ -235,7 +235,7 @@ final class InspectorViewController: NSViewController {
             slider: pickSlider,
             valueLabel: pickValueLabel,
             minimum: 0,
-            maximum: 4,
+            maximum: 1,
             action: #selector(thresholdSliderChanged(_:))
         )
         addSliderRow(
@@ -243,7 +243,7 @@ final class InspectorViewController: NSViewController {
             slider: reviewSlider,
             valueLabel: reviewValueLabel,
             minimum: 0,
-            maximum: 4,
+            maximum: 1,
             action: #selector(thresholdSliderChanged(_:))
         )
 

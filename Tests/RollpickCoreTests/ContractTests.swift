@@ -16,6 +16,11 @@ struct ContractTests {
         #expect(rubric.aestheticScores.allSatisfy { $0.levels.map(\.score) == [0, 1, 2, 3, 4] })
         #expect(rubric.burstComparison.minimumFrames == 2)
         #expect(rubric.burstComparison.maximumFrames == 6)
+        #expect(rubric.thresholds.hardRejectThreshold == 0.8)
+        #expect(rubric.thresholds.minConfidence == 0.55)
+        #expect(rubric.thresholds.pickMinScore == 0.62)
+        #expect(rubric.thresholds.reviewMinScore == 0.48)
+        #expect(rubric.thresholds.starCutoffs == StarRatingCutoffs(one: 0.32, two: 0.44, three: 0.54, four: 0.64, five: 0.74))
     }
 
     @Test func canonicalQuestionHashingIsDeterministic() throws {
@@ -31,15 +36,61 @@ struct ContractTests {
         #expect(first["burst_champion"]?.hasPrefix("choice:") == true)
     }
 
+    @Test func rubricLoaderRejectsOutOfRangeNormalizedThresholds() throws {
+        try assertInvalidThreshold(field: "pickMinScore", value: 3.2)
+        try assertInvalidThreshold(field: "reviewMinScore", value: -0.1)
+        try assertInvalidStarCutoff(key: "4", value: 1.2)
+    }
+
+    private func assertInvalidThreshold(field: String, value: Double) throws {
+        var object = try defaultRubricObject()
+        var thresholds = try #require(object["thresholds"] as? [String: Any])
+        thresholds[field] = value
+        object["thresholds"] = thresholds
+        try assertInvalidNormalizedThreshold(object)
+    }
+
+    private func assertInvalidStarCutoff(key: String, value: Double) throws {
+        var object = try defaultRubricObject()
+        var thresholds = try #require(object["thresholds"] as? [String: Any])
+        var cutoffs = try #require(thresholds["starCutoffs"] as? [String: Any])
+        cutoffs[key] = value
+        thresholds["starCutoffs"] = cutoffs
+        object["thresholds"] = thresholds
+        try assertInvalidNormalizedThreshold(object)
+    }
+
+    private func assertInvalidNormalizedThreshold(_ object: [String: Any]) throws {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        do {
+            _ = try RubricLoader.load(data: data)
+            Issue.record("out-of-range normalized threshold must be rejected")
+        } catch let error as RubricLoaderError {
+            guard case .invalidNormalizedScoreThreshold = error else {
+                Issue.record("unexpected rubric loader error: \(error)")
+                return
+            }
+            #expect(error.localizedDescription.contains("normalized 0.0...1.0"))
+        }
+    }
+
+    private func defaultRubricObject() throws -> [String: Any] {
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: defaultRubricURL()))
+        return try #require(object as? [String: Any])
+    }
+
     private func loadDefaultRubric() throws -> RubricConfig {
+        try RubricLoader.load(url: defaultRubricURL())
+    }
+
+    private func defaultRubricURL() -> URL {
         let testFileURL = URL(fileURLWithPath: #filePath)
         let packageRoot = testFileURL
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let rubricURL = packageRoot
+        return packageRoot
             .appendingPathComponent("rubrics")
             .appendingPathComponent("default-photography.json")
-        return try RubricLoader.load(url: rubricURL)
     }
 }

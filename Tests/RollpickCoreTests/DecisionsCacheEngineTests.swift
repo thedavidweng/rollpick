@@ -457,7 +457,69 @@ struct DecisionsCacheEngineTests {
         #expect(reevaluated.generatedAt == initialReport.generatedAt)
     }
 
-    @Test func evaluatorUsesDefaultRubricNativeScoreScale() throws {
+    @Test func evaluatorComparesNormalizedThresholdsWithoutNativeRescaling() throws {
+        let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
+        let rubric = makeTestRubric()
+        let asset = makeAsset(stem: "normalized-threshold-frame")
+        let policy = ThresholdPolicy(
+            hardRejectThreshold: 0.8,
+            minConfidence: 0.55,
+            pickMinScore: 0.8,
+            reviewMinScore: 0.5,
+            starCutoffs: StarRatingCutoffs(one: 0.2, two: 0.4, three: 0.6, four: 0.8, five: 0.95)
+        )
+        let evaluation = evaluator.evaluate(
+            asset: asset,
+            answers: [
+                "test_gate": .noul(noul: 0.1, confidence: 0.95),
+                "composition": .score(
+                    score: 3,
+                    probabilities: ["3": 1],
+                    legend: ["3": "strong"],
+                    confidence: 0.95
+                ),
+            ],
+            rubric: rubric,
+            thresholds: policy
+        )
+
+        #expect(evaluation.weightedScore == 0.75)
+        #expect(evaluation.verdict == .review)
+        #expect(evaluation.starRating == 3)
+    }
+
+    @Test func reportPickMinReclassificationUsesNormalizedWeightedScore() throws {
+        let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
+        let rubric = makeTestRubric()
+        let evaluations = [0.64, 0.65, 0.66].enumerated().map { index, weightedScore in
+            makeEvaluation(
+                id: "threshold-\(index)",
+                stem: "threshold-\(index)",
+                verdict: .review,
+                weightedScore: weightedScore
+            )
+        }
+        let report = CullReport(
+            model: rubric.model,
+            rubricVersion: rubric.version,
+            generatedAt: Date(timeIntervalSince1970: 0),
+            evaluations: evaluations
+        )
+        let policy = ThresholdPolicy(
+            hardRejectThreshold: 0.8,
+            minConfidence: 0.55,
+            pickMinScore: 0.65,
+            reviewMinScore: 0.48,
+            starCutoffs: rubric.thresholds.starCutoffs
+        )
+
+        let reevaluated = evaluator.reevaluate(report: report, rubric: rubric, thresholds: policy)
+
+        #expect(reevaluated.evaluations.map(\.verdict) == [.review, .pick, .pick])
+        #expect(reevaluated.evaluations.map(\.weightedScore) == [0.64, 0.65, 0.66])
+    }
+
+    @Test func evaluatorUsesDefaultRubricNormalizedScoreScale() throws {
         let testFileURL = URL(fileURLWithPath: #filePath)
         let packageRoot = testFileURL
             .deletingLastPathComponent()
@@ -489,11 +551,14 @@ struct DecisionsCacheEngineTests {
 
         let strong = evaluator.evaluate(asset: asset, answers: answers(score: 4), rubric: rubric)
         let competent = evaluator.evaluate(asset: asset, answers: answers(score: 3), rubric: rubric)
+        let marginal = evaluator.evaluate(asset: asset, answers: answers(score: 2), rubric: rubric)
 
         #expect(strong.weightedScore == 1)
         #expect(strong.verdict == .pick)
         #expect(competent.weightedScore == 0.75)
-        #expect(competent.verdict == .review)
+        #expect(competent.verdict == .pick)
+        #expect(marginal.weightedScore == 0.5)
+        #expect(marginal.verdict == .review)
     }
 
     @Test func cullEngineBurstChampionPassCrownsWinningFrame() async throws {

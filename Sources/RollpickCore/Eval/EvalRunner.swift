@@ -120,19 +120,8 @@ public struct EvalRunner: Sendable {
         report: CullReport,
         rubric: RubricConfig
     ) -> [(threshold: Double, precision: Double, recall: Double, f1: Double)] {
-        let maximumNativeScore = max(1, rubric.aestheticScores.map { $0.levels.count - 1 }.max() ?? 1)
-        let usesNativeScoreScale = [
-            rubric.thresholds.pickMinScore,
-            rubric.thresholds.reviewMinScore,
-            rubric.thresholds.starCutoffs.one,
-            rubric.thresholds.starCutoffs.two,
-            rubric.thresholds.starCutoffs.three,
-            rubric.thresholds.starCutoffs.four,
-            rubric.thresholds.starCutoffs.five,
-        ].contains { $0 > 1 }
-        let maximumThreshold = usesNativeScoreScale ? Double(maximumNativeScore) : 1
         return (0...20).map { step in
-            let threshold = maximumThreshold * Double(step) / 20
+            let threshold = Double(step) / 20
             let policy = ThresholdPolicy(
                 hardRejectThreshold: rubric.thresholds.hardRejectThreshold,
                 minConfidence: rubric.thresholds.minConfidence,

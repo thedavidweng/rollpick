@@ -82,12 +82,29 @@ struct ParsedCommand {
         return value
     }
 
-    func doubleValue(_ name: String, default defaultValue: Double, minimum: Double = 0) throws -> Double {
+    func doubleValue(_ name: String, default defaultValue: Double, minimum: Double = 0, maximum: Double? = nil) throws -> Double {
         guard let rawValue = values[name] else {
             return defaultValue
         }
-        guard let value = Double(rawValue), value >= minimum else {
+        guard let value = Double(rawValue) else {
+            throw CLIError.usage("--\(name) must be a number; got \(rawValue)")
+        }
+        let isBelowMaximum = maximum.map { value <= $0 } ?? true
+        guard value >= minimum, isBelowMaximum else {
+            if let maximum {
+                throw CLIError.usage("--\(name) must be a number in \(minimum)...\(maximum); got \(rawValue)")
+            }
             throw CLIError.usage("--\(name) must be a number greater than or equal to \(minimum); got \(rawValue)")
+        }
+        return value
+    }
+
+    func normalizedScoreValue(_ name: String, default defaultValue: Double) throws -> Double {
+        guard let rawValue = values[name] else {
+            return defaultValue
+        }
+        guard let value = Double(rawValue), (0...1).contains(value) else {
+            throw CLIError.usage("--\(name) must be a normalized score in 0.0...1.0; got \(rawValue)")
         }
         return value
     }
@@ -295,13 +312,14 @@ enum CLIParser {
               rollpick report <report.json> [options]
 
             Re-evaluate cached scores locally with new threshold values. This makes no API calls.
+            Weighted scores, pick minimums, review minimums, and star cutoffs use the normalized 0.0...1.0 scale.
 
             Options:
               --rubric <path>           Rubric JSON (default: repository rubric or built-in default)
-              --pick-min <double>       New pick threshold
-              --review-min <double>     New review threshold
-              --hard-reject <double>    New hard-gate reject threshold shift basis
-              --min-confidence <double> New minimum gate confidence
+              --pick-min <double>       Normalized pick score threshold (0.0...1.0)
+              --review-min <double>     Normalized review score threshold (0.0...1.0)
+              --hard-reject <double>    Hard-gate reject threshold shift basis (0.01...0.99)
+              --min-confidence <double> Minimum hard-gate confidence (0.01...0.99)
               --out <path>              Write the updated CullReport JSON
               --json                    Print a compact machine-readable summary
             """
@@ -331,7 +349,7 @@ enum CLIParser {
             Options:
               --report <path>   CullReport JSON to evaluate (required)
               --rubric <path>   Rubric JSON used for threshold sweeps
-              --sweep           Print a pick-threshold precision/recall/F1 sweep
+              --sweep           Print a normalized 0.0...1.0 pick-threshold precision/recall/F1 sweep
               --json            Print compact machine-readable metrics
             """
         case .bench:

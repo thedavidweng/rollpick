@@ -6,7 +6,7 @@ Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large
 
 - **Native and fast**: Swift 6, SwiftPM, pure AppKit UI, ImageIO/Vision/local SQLite, and zero third-party package dependencies.
 - **Low intrusiveness**: originals stay in place. Rollpick writes conservative XMP sidecar merges, optional embedded JPEG XMP, Finder tags, and macOS 27 PhotoKit ratings where supported.
-- **Calibrated decisions**: hard gates catch closed eyes, unintended blur, edge distractions, severe exposure failure, and accidental frames; ordered 0–4 rubrics score composition, light, moment, and keeper impact.
+- **Calibrated decisions**: hard gates catch closed eyes, unintended blur, edge distractions, severe exposure failure, and accidental frames; ordered 0–4 rubric answers are weighted into normalized 0.0–1.0 scores.
 - **Burst-aware**: visually similar frames are grouped before culling, and 2–6 surviving burst frames are compared directly so only the strongest champion is picked.
 - **Auditable cache**: every answer is keyed by a deterministic canonical question hash, so rubric edits invalidate only the questions that changed.
 
@@ -17,6 +17,10 @@ Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large
 - `Sources/RollpickApp` — native macOS app shell (pure AppKit, no SwiftUI)
 - `Tests/RollpickCoreTests` — contract tests
 - `rubrics/default-photography.json` — generic photography culling rubric
+
+## Threshold scale
+
+`weightedScore` is normalized to `0.0...1.0`. Rubric `pickMinScore`, `reviewMinScore`, and every `starCutoffs` value use that same normalized scale and are validated during rubric loading. `hardRejectThreshold` and `minConfidence` are hard-gate probabilities on `0.01...0.99`. `rollpick report --pick-min 0.65` compares stored normalized weighted scores directly against `0.65`, and `rollpick eval --sweep` covers normalized thresholds from `0.0` through `1.0`.
 
 ## Build and test
 

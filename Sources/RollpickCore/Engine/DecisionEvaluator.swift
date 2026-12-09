@@ -145,19 +145,9 @@ public struct DecisionEvaluator: Sendable {
         }
         rejectReasons.sort()
 
-        let maximumNativeScore = max(1, rubric.aestheticScores.map { $0.levels.count - 1 }.max() ?? 1)
         let comparisonScore = min(1, weightedScore + (isBurstChampion ? 0.02 : 0))
-        let usesNativeScoreScale = usesNativeScoreScale(for: rubric)
-        let pickThreshold = normalizedThreshold(
-            policy.pickMinScore,
-            nativeMaximum: maximumNativeScore,
-            usesNativeScoreScale: usesNativeScoreScale
-        )
-        let reviewThreshold = normalizedThreshold(
-            policy.reviewMinScore,
-            nativeMaximum: maximumNativeScore,
-            usesNativeScoreScale: usesNativeScoreScale
-        )
+        let pickThreshold = policy.pickMinScore
+        let reviewThreshold = policy.reviewMinScore
 
         let verdict: CullVerdict
         if !rejectReasons.isEmpty {
@@ -177,15 +167,15 @@ public struct DecisionEvaluator: Sendable {
             starRating = 0
         } else {
             let cutoffs = policy.starCutoffs
-            if comparisonScore >= normalizedThreshold(cutoffs.five, nativeMaximum: maximumNativeScore, usesNativeScoreScale: usesNativeScoreScale) {
+            if comparisonScore >= cutoffs.five {
                 starRating = 5
-            } else if comparisonScore >= normalizedThreshold(cutoffs.four, nativeMaximum: maximumNativeScore, usesNativeScoreScale: usesNativeScoreScale) {
+            } else if comparisonScore >= cutoffs.four {
                 starRating = 4
-            } else if comparisonScore >= normalizedThreshold(cutoffs.three, nativeMaximum: maximumNativeScore, usesNativeScoreScale: usesNativeScoreScale) {
+            } else if comparisonScore >= cutoffs.three {
                 starRating = 3
-            } else if comparisonScore >= normalizedThreshold(cutoffs.two, nativeMaximum: maximumNativeScore, usesNativeScoreScale: usesNativeScoreScale) {
+            } else if comparisonScore >= cutoffs.two {
                 starRating = 2
-            } else if comparisonScore >= normalizedThreshold(cutoffs.one, nativeMaximum: maximumNativeScore, usesNativeScoreScale: usesNativeScoreScale) {
+            } else if comparisonScore >= cutoffs.one {
                 starRating = 1
             } else {
                 starRating = 0
@@ -207,24 +197,5 @@ public struct DecisionEvaluator: Sendable {
     private func effectiveThreshold(for gate: NoulQuestionSpec, rubric: RubricConfig, policy: ThresholdPolicy) -> Double {
         let policyShift = policy.hardRejectThreshold - rubric.thresholds.hardRejectThreshold
         return min(0.98, max(0, gate.threshold + policyShift))
-    }
-
-    private func usesNativeScoreScale(for rubric: RubricConfig) -> Bool {
-        [
-            rubric.thresholds.pickMinScore,
-            rubric.thresholds.reviewMinScore,
-            rubric.thresholds.starCutoffs.one,
-            rubric.thresholds.starCutoffs.two,
-            rubric.thresholds.starCutoffs.three,
-            rubric.thresholds.starCutoffs.four,
-            rubric.thresholds.starCutoffs.five,
-        ].contains { $0 > 1 }
-    }
-
-    private func normalizedThreshold(_ threshold: Double, nativeMaximum: Int, usesNativeScoreScale: Bool) -> Double {
-        if usesNativeScoreScale {
-            return threshold / Double(nativeMaximum)
-        }
-        return threshold
     }
 }

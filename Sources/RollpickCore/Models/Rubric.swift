@@ -135,11 +135,27 @@ public struct StarRatingCutoffs: Codable, Equatable, Sendable {
     }
 }
 
-public enum RubricLoaderError: Error, Equatable, Sendable {
+public enum RubricLoaderError: Error, Equatable, Sendable, LocalizedError {
     case duplicateQuestionID(String)
     case invalidNoulThreshold(String)
     case invalidScoreLevels(String)
     case invalidBurstFrameRange
+    case invalidNormalizedScoreThreshold(field: String, value: Double)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .duplicateQuestionID(id):
+            "duplicate question ID '\(id)'"
+        case let .invalidNoulThreshold(id):
+            "noul question '\(id)' has a threshold outside 0.0..<0.99"
+        case let .invalidScoreLevels(id):
+            "score question '\(id)' must have ordered levels starting at 0"
+        case .invalidBurstFrameRange:
+            "burst comparison frame range is invalid"
+        case let .invalidNormalizedScoreThreshold(field, value):
+            "rubric threshold '\(field)' must use the normalized 0.0...1.0 score scale; got \(value)"
+        }
+    }
 }
 
 public enum RubricLoader {
@@ -231,6 +247,24 @@ public enum RubricLoader {
             rubric.burstComparison.maximumFrames >= rubric.burstComparison.minimumFrames
         else {
             throw RubricLoaderError.invalidBurstFrameRange
+        }
+        try validateNormalizedScoreThresholds(rubric.thresholds)
+    }
+
+    private static func validateNormalizedScoreThresholds(_ thresholds: ThresholdPolicy) throws {
+        let values = [
+            ("pickMinScore", thresholds.pickMinScore),
+            ("reviewMinScore", thresholds.reviewMinScore),
+            ("starCutoffs.1", thresholds.starCutoffs.one),
+            ("starCutoffs.2", thresholds.starCutoffs.two),
+            ("starCutoffs.3", thresholds.starCutoffs.three),
+            ("starCutoffs.4", thresholds.starCutoffs.four),
+            ("starCutoffs.5", thresholds.starCutoffs.five),
+        ]
+        for (field, value) in values {
+            guard value >= 0, value <= 1 else {
+                throw RubricLoaderError.invalidNormalizedScoreThreshold(field: field, value: value)
+            }
         }
     }
 

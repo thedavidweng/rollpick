@@ -362,10 +362,20 @@ enum CLICommands {
         let rubric = try RubricResolver.load(path: command.stringValue("rubric"))
         let base = rubric.thresholds
         let policy = ThresholdPolicy(
-            hardRejectThreshold: try command.doubleValue("hard-reject", default: base.hardRejectThreshold),
-            minConfidence: try command.doubleValue("min-confidence", default: base.minConfidence),
-            pickMinScore: try command.doubleValue("pick-min", default: base.pickMinScore),
-            reviewMinScore: try command.doubleValue("review-min", default: base.reviewMinScore),
+            hardRejectThreshold: try command.doubleValue(
+                "hard-reject",
+                default: base.hardRejectThreshold,
+                minimum: 0.01,
+                maximum: 0.99
+            ),
+            minConfidence: try command.doubleValue(
+                "min-confidence",
+                default: base.minConfidence,
+                minimum: 0.01,
+                maximum: 0.99
+            ),
+            pickMinScore: try command.normalizedScoreValue("pick-min", default: base.pickMinScore),
+            reviewMinScore: try command.normalizedScoreValue("review-min", default: base.reviewMinScore),
             starCutoffs: base.starCutoffs
         )
         let updatedReport = DecisionEvaluator().reevaluate(
