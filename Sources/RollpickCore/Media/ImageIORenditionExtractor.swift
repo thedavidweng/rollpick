@@ -21,6 +21,16 @@ public struct ImageIORenditionExtractor: RenditionExtractor, Sendable {
     }
 
     public func extractRendition(for asset: LogicalAsset, maximumPixelSize: Int) async throws -> RenditionResult {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result(catching: {
+                    try self.extractRenditionSynchronously(for: asset, maximumPixelSize: maximumPixelSize)
+                }))
+            }
+        }
+    }
+
+    private func extractRenditionSynchronously(for asset: LogicalAsset, maximumPixelSize: Int) throws -> RenditionResult {
         let decodeStart = ContinuousClock.now
         let decoded = try decodeImage(
             url: asset.primaryFileURL,
