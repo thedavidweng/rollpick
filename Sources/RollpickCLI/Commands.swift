@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import RollpickCore
 
@@ -101,20 +102,92 @@ private struct BenchCommandOutput: Codable {
     let files: [BenchFileOutput]
 }
 
-private final class ProgressRecorder: @unchecked Sendable {
+private struct RubricValidationOutput: Codable {
+    let path: String
+    let version: String
+    let model: String
+    let resolution: String
+    let hardGateCount: Int
+    let qualityWeightedGateCount: Int
+    let qualityWeightedGates: [String]
+    let scoreDimensionCount: Int
+    let scoreWeightSum: Double
+    let thresholdPolicy: ThresholdPolicy
+    let cacheableQuestionCount: Int
+}
+
+private final class ScanProgressReporter: @unchecked Sendable {
     private let lock = NSLock()
+    private let isEnabled: Bool
     private var latestProgress: CullEngine.Progress?
+    private var lastRenderTime: TimeInterval?
+    private var didRender = false
+
+    init(isEnabled: Bool) {
+        self.isEnabled = isEnabled
+    }
 
     func record(_ progress: CullEngine.Progress) {
         lock.lock()
         latestProgress = progress
+        var renderedLine: String?
+        if isEnabled {
+            let now = Date().timeIntervalSince1970
+            let shouldRender = lastRenderTime.map { now - $0 >= 0.1 } ?? true
+            if shouldRender {
+                lastRenderTime = now
+                didRender = true
+                renderedLine = "\r" + line(for: progress) + "\u{1B}[0K"
+            }
+        }
         lock.unlock()
+        if let renderedLine {
+            write(renderedLine)
+        }
     }
 
     func latest() -> CullEngine.Progress? {
         lock.lock()
         defer { lock.unlock() }
         return latestProgress
+    }
+
+    func finish() {
+        lock.lock()
+        let shouldClear = isEnabled && didRender
+        didRender = false
+        lock.unlock()
+        if shouldClear {
+            write("\r\u{1B}[2K")
+        }
+    }
+
+    private func line(for progress: CullEngine.Progress) -> String {
+        let tokenCount = progress.totalInputTokens + progress.totalOutputTokens
+        var line = "Scanning \(progress.completed)/\(progress.total)"
+            + " | cache: \(progress.cachedHits)"
+            + " | api: \(progress.apiCalls)"
+            + " | tokens: \(groupedInteger(tokenCount))"
+        if let currentStem = progress.currentStem, !currentStem.isEmpty {
+            line += " | \(currentStem)"
+        }
+        return line
+    }
+
+    private func groupedInteger(_ value: Int) -> String {
+        let sign = value < 0 ? "-" : ""
+        var remaining = value.magnitude
+        var groups: [String] = []
+        while remaining >= 1_000 {
+            groups.insert(String(format: "%03d", Int(remaining % 1_000)), at: 0)
+            remaining /= 1_000
+        }
+        groups.insert(String(remaining), at: 0)
+        return sign + groups.joined(separator: ",")
+    }
+
+    private func write(_ string: String) {
+        FileHandle.standardError.write(Data(string.utf8))
     }
 }
 
@@ -184,6 +257,8 @@ enum CLICommands {
             try evaluate(command)
         case .bench:
             try await bench(command)
+        case .rubric:
+            try rubric(command)
         }
     }
 
@@ -207,7 +282,7 @@ enum CLICommands {
         let cacheURL = command.stringValue("cache").map { CLIPath.url($0) }
             ?? rollpickDirectory.appendingPathComponent("cache.sqlite")
         let reportURL = command.stringValue("report").map { CLIPath.url($0) }
-            ?? rollpickDirectory.appendingPathComponent("cull-report.json")
+            ?? rollpickDirectory.appendingPathComponent("report.json")
         try FileManager.default.createDirectory(
             at: cacheURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -234,7 +309,12 @@ enum CLICommands {
             maximumPixelSize: maximumPixelSize,
             enablesBurstChampionPass: burstEnabled
         )
-        let progressRecorder = ProgressRecorder()
+        let progressReporter = ScanProgressReporter(
+            isEnabled: !command.hasFlag("json") && isatty(STDERR_FILENO) != 0
+        )
+        defer {
+            progressReporter.finish()
+        }
         let report = try await engine.scanAndCull(
             assets: assets,
             rubric: rubric,
@@ -243,14 +323,15 @@ enum CLICommands {
                 burstClusterer: BurstClusterer(maxTimeGapSeconds: burstGap)
             )
         ) { progress in
-            progressRecorder.record(progress)
+            progressReporter.record(progress)
         }
+        progressReporter.finish()
         let burstCount = Set(report.evaluations.compactMap(\.burstGroupID)).count
         try CLIFormat.writeJSON(report, to: reportURL)
 
         let elapsedMs = CLIFormat.milliseconds(started.duration(to: ContinuousClock.now))
         let cacheStats = await answerCache.stats()
-        let progress = progressRecorder.latest()
+        let progress = progressReporter.latest()
         let cacheHits = progress?.cachedHits ?? report.evaluations.reduce(0) { $0 + $1.cachedQuestionCount }
         let apiCalls = progress?.apiCalls ?? 0
         let totalInputTokens = progress?.totalInputTokens
@@ -343,6 +424,117 @@ enum CLICommands {
             return false
         }
         return host == "127.0.0.1" || host == "localhost"
+    }
+
+    private static func rubric(_ command: ParsedCommand) throws -> CLIExitCode {
+        guard let action = command.positionals.first else {
+            throw CLIError.usage("rubric expects an action: init or validate")
+        }
+        switch action {
+        case "init":
+            return try rubricInit(command)
+        case "validate":
+            return try rubricValidate(command)
+        default:
+            throw CLIError.usage("unknown rubric action '\(action)'; expected init or validate")
+        }
+    }
+
+    private static func rubricInit(_ command: ParsedCommand) throws -> CLIExitCode {
+        guard command.positionals.count > 1 else {
+            print(DefaultRubric.json)
+            return .success
+        }
+        let outputURL = CLIPath.url(command.positionals[1])
+        if !command.hasFlag("force"), FileManager.default.fileExists(atPath: outputURL.path) {
+            throw CLIError.runtime("rubric already exists at \(outputURL.path); pass --force to overwrite it")
+        }
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data((DefaultRubric.json + "\n").utf8).write(to: outputURL, options: .atomic)
+        print("Wrote default rubric: \(outputURL.path)")
+        return .success
+    }
+
+    private static func rubricValidate(_ command: ParsedCommand) throws -> CLIExitCode {
+        let rubricURL = CLIPath.url(command.positionals[1])
+        let rubric: RubricConfig
+        do {
+            rubric = try RubricLoader.load(url: rubricURL)
+        } catch {
+            CLIFormat.stderr("error: invalid rubric at \(rubricURL.path): \(rubricLoadDiagnostic(error))")
+            CLIFormat.stderr("Fix the JSON or regenerate a starter rubric with: rollpick rubric init \(rubricURL.path) --force")
+            return .usage
+        }
+
+        let qualityWeightedGates = rubric.hardGates.filter { ($0.qualityWeight ?? 0) > 0 }.map(\.id)
+        let scoreWeightSum = rubric.aestheticScores.reduce(0) { $0 + $1.weight }
+        let output = RubricValidationOutput(
+            path: rubricURL.path,
+            version: rubric.version,
+            model: rubric.model,
+            resolution: rubric.resolution.rawValue,
+            hardGateCount: rubric.hardGates.count,
+            qualityWeightedGateCount: qualityWeightedGates.count,
+            qualityWeightedGates: qualityWeightedGates,
+            scoreDimensionCount: rubric.aestheticScores.count,
+            scoreWeightSum: scoreWeightSum,
+            thresholdPolicy: rubric.thresholds,
+            cacheableQuestionCount: RubricLoader.questionCacheKeys(for: rubric).count
+        )
+
+        if command.hasFlag("json") {
+            try CLIFormat.printJSON(output)
+        } else {
+            print("Rubric valid: \(rubricURL.path)")
+            print("Version: \(rubric.version)  Model: \(rubric.model)  Resolution: \(rubric.resolution.rawValue)")
+            let gateList = qualityWeightedGates.isEmpty ? "(none)" : qualityWeightedGates.joined(separator: ", ")
+            print("Hard gates: \(rubric.hardGates.count) total; quality-weighted (\(qualityWeightedGates.count)): \(gateList)")
+            print("Score dimensions: \(rubric.aestheticScores.count); weight sum: \(CLIFormat.decimal(scoreWeightSum))")
+            let thresholds = rubric.thresholds
+            let cutoffs = thresholds.starCutoffs
+            print(
+                "Thresholds: hardReject=\(CLIFormat.decimal(thresholds.hardRejectThreshold))"
+                    + " minConfidence=\(CLIFormat.decimal(thresholds.minConfidence))"
+                    + " pickMin=\(CLIFormat.decimal(thresholds.pickMinScore))"
+                    + " reviewMin=\(CLIFormat.decimal(thresholds.reviewMinScore))"
+                    + " starCutoffs=1:\(CLIFormat.decimal(cutoffs.one)),2:\(CLIFormat.decimal(cutoffs.two)),"
+                    + "3:\(CLIFormat.decimal(cutoffs.three)),4:\(CLIFormat.decimal(cutoffs.four)),5:\(CLIFormat.decimal(cutoffs.five))"
+            )
+            print("Cacheable questions: \(output.cacheableQuestionCount)")
+        }
+        return .success
+    }
+
+    private static func rubricLoadDiagnostic(_ error: Error) -> String {
+        if let rubricError = error as? RubricLoaderError, let description = rubricError.errorDescription {
+            return description
+        }
+        if let decodingError = error as? DecodingError {
+            switch decodingError {
+            case let .keyNotFound(key, context):
+                return "missing required field '\(key.stringValue)' at \(decodingLocation(context))"
+            case let .typeMismatch(_, context):
+                return "type mismatch at \(decodingLocation(context)): \(context.debugDescription)"
+            case let .valueNotFound(_, context):
+                return "missing value at \(decodingLocation(context)): \(context.debugDescription)"
+            case let .dataCorrupted(context):
+                return "malformed JSON at \(decodingLocation(context)): \(context.debugDescription)"
+            @unknown default:
+                return error.localizedDescription
+            }
+        }
+        if let localizedError = error as? LocalizedError, let description = localizedError.errorDescription {
+            return description
+        }
+        return error.localizedDescription
+    }
+
+    private static func decodingLocation(_ context: DecodingError.Context) -> String {
+        let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+        return path.isEmpty ? "root" : path
     }
 
     private static func report(_ command: ParsedCommand) throws -> CLIExitCode {

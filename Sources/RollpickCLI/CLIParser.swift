@@ -33,6 +33,7 @@ enum CLICommandKind: String {
     case apply
     case eval
     case bench
+    case rubric
 }
 
 enum CLIInvocation {
@@ -156,6 +157,12 @@ enum CLIParser {
             valueOptions: ["max-px", "limit"],
             flagOptions: ["vision", "json"]
         ),
+        .rubric: CommandSpec(
+            minimumPositionals: 1,
+            maximumPositionals: 2,
+            valueOptions: [],
+            flagOptions: ["force", "json"]
+        ),
     ]
 
     static func parse(_ arguments: [String]) throws -> CLIInvocation {
@@ -169,11 +176,16 @@ enum CLIParser {
             return .version
         }
         if first == "help" {
-            let commandName = arguments.dropFirst().first
-            return .help(commandName.flatMap { CLICommandKind(rawValue: $0) })
+            guard let commandName = arguments.dropFirst().first else {
+                return .help(nil)
+            }
+            guard let kind = CLICommandKind(rawValue: commandName) else {
+                throw CLIError.usage("unknown command '\(commandName)'; expected scan, report, apply, eval, bench, or rubric")
+            }
+            return .help(kind)
         }
         guard let kind = CLICommandKind(rawValue: first) else {
-            throw CLIError.usage("unknown command '\(first)'; expected scan, report, apply, eval, or bench")
+            throw CLIError.usage("unknown command '\(first)'; expected scan, report, apply, eval, bench, or rubric")
         }
         guard let spec = specs[kind] else {
             throw CLIError.usage("command '\(first)' is not implemented")
@@ -235,6 +247,9 @@ enum CLIParser {
         if kind == .eval, values["report"] == nil {
             throw CLIError.usage("eval requires --report <report.json>")
         }
+        if kind == .rubric {
+            try validateRubricInvocation(positionals: positionals, flags: flags)
+        }
 
         return .run(
             ParsedCommand(
@@ -244,6 +259,30 @@ enum CLIParser {
                 flags: flags
             )
         )
+    }
+
+    private static func validateRubricInvocation(positionals: [String], flags: Set<String>) throws {
+        guard let action = positionals.first else {
+            throw CLIError.usage("rubric expects an action: init or validate")
+        }
+        switch action {
+        case "init":
+            if flags.contains("json") {
+                throw CLIError.usage("--json is only valid for 'rubric validate'")
+            }
+            if flags.contains("force"), positionals.count == 1 {
+                throw CLIError.usage("--force requires an output path")
+            }
+        case "validate":
+            guard positionals.count == 2 else {
+                throw CLIError.usage("rubric validate expects exactly one rubric path")
+            }
+            if flags.contains("force") {
+                throw CLIError.usage("--force is only valid for 'rubric init'")
+            }
+        default:
+            throw CLIError.usage("unknown rubric action '\(action)'; expected init or validate")
+        }
     }
 
     static func helpText(for kind: CLICommandKind?) -> String {
@@ -260,6 +299,13 @@ enum CLIParser {
               apply    Preview or apply XMP sidecars, Finder tags, or Photos ratings
               eval     Measure a report against a labeled manifest
               bench    Benchmark local image rendition performance
+              rubric   Create or validate rubric JSON (init or validate)
+
+            Examples:
+              rollpick scan photos/
+              rollpick scan photos/ --json
+              rollpick rubric init rubric.json
+              rollpick rubric validate rubric.json --json
 
             Global:
               rollpick --help
@@ -271,7 +317,7 @@ enum CLIParser {
             Exit codes:
               0 success
               1 runtime failure
-              2 invalid arguments
+              2 invalid arguments or invalid rubric
               3 payment required by the Decisions API
               4 missing API key
               5 apply completed with errors or failed writes
@@ -287,8 +333,8 @@ enum CLIParser {
             Scan <dir>, cluster bursts, evaluate photos through the configured Decisions API provider, and write a CullReport.
 
             Options:
-              --rubric <path>              Rubric JSON (default: repository rubric or built-in default)
-              --report <path>              Report output (default: <dir>/.rollpick/cull-report.json)
+              --rubric <path>              Rubric JSON (default: embedded photography rubric)
+              --report <path>              Report output (default: <dir>/.rollpick/report.json)
               --cache <sqlite-path>        Answer cache (default: <dir>/.rollpick/cache.sqlite)
               --max-px <int>               Maximum rendition long edge in pixels (default: 1536)
               --burst                      Enable burst clustering (default)
@@ -305,6 +351,12 @@ enum CLIParser {
                                            systemone: ROLLPICK_API_KEY, OPENROUTER_API_KEY
                                            systemone also accepts no key for 127.0.0.1 or localhost endpoints
               --json                       Print a compact machine-readable summary
+
+            The embedded rubric is deterministic; user configuration files are read only when passed with --rubric.
+
+            Examples:
+              rollpick scan photos/
+              rollpick scan photos/ --rubric rubric.json --provider openrouter --json
             """
         case .report:
             return """
@@ -315,13 +367,17 @@ enum CLIParser {
             Weighted scores, pick minimums, review minimums, and star cutoffs use the normalized 0.0...1.0 scale.
 
             Options:
-              --rubric <path>           Rubric JSON (default: repository rubric or built-in default)
+              --rubric <path>           Rubric JSON (default: embedded photography rubric)
               --pick-min <double>       Normalized pick score threshold (0.0...1.0)
               --review-min <double>     Normalized review score threshold (0.0...1.0)
               --hard-reject <double>    Hard-gate reject threshold shift basis (0.01...0.99)
               --min-confidence <double> Minimum hard-gate confidence (0.01...0.99)
               --out <path>              Write the updated CullReport JSON
               --json                    Print a compact machine-readable summary
+
+            Examples:
+              rollpick report photos/.rollpick/report.json --pick-min 0.7
+              rollpick report photos/.rollpick/report.json --review-min 0.5 --out adjusted.json
             """
         case .apply:
             return """
@@ -338,6 +394,10 @@ enum CLIParser {
               --dry-run      Explicitly preview without writing (default)
               --yes          Execute the selected writes
               --json         Print a compact machine-readable ApplySummary
+
+            Examples:
+              rollpick apply photos/.rollpick/report.json --xmp
+              rollpick apply photos/.rollpick/report.json --xmp --finder-tags --yes
             """
         case .eval:
             return """
@@ -351,6 +411,10 @@ enum CLIParser {
               --rubric <path>   Rubric JSON used for threshold sweeps
               --sweep           Print a normalized 0.0...1.0 pick-threshold precision/recall/F1 sweep
               --json            Print compact machine-readable metrics
+
+            Examples:
+              rollpick eval labels.json --report photos/.rollpick/report.json
+              rollpick eval labels.json --report photos/.rollpick/report.json --sweep --json
             """
         case .bench:
             return """
@@ -364,6 +428,30 @@ enum CLIParser {
               --vision        Also benchmark Vision FeaturePrint generation
               --limit <int>   Benchmark at most this many assets
               --json          Print compact machine-readable benchmark rows
+
+            Examples:
+              rollpick bench photos/ --limit 100
+              rollpick bench photos/ --vision --json
+            """
+        case .rubric:
+            return """
+            Usage:
+              rollpick rubric init [output-path] [--force]
+              rollpick rubric validate <path> [--json]
+
+            Create or validate rubric JSON. init prints the embedded default-photography rubric when no output path is given.
+
+            Options:
+              --force  Overwrite an existing init output file
+              --json   Print compact machine-readable validation details
+
+            Validation reports the rubric version, model, resolution, hard gates, weighted score dimensions, threshold policy, and cacheable question count.
+
+            Examples:
+              rollpick rubric init
+              rollpick rubric init rubric.json
+              rollpick rubric init rubric.json --force
+              rollpick rubric validate rubric.json --json
             """
         }
     }

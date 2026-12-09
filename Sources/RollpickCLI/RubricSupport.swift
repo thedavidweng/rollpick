@@ -17,22 +17,6 @@ enum RubricResolver {
         if let path {
             return try RubricLoader.load(url: CLIPath.url(path))
         }
-        for candidate in repositoryRubricCandidates() where FileManager.default.fileExists(atPath: candidate.path) {
-            return try RubricLoader.load(url: candidate)
-        }
         return try RubricLoader.load(data: Data(DefaultRubric.json.utf8))
-    }
-
-    private static func repositoryRubricCandidates() -> [URL] {
-        var directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).standardizedFileURL
-        var candidates: [URL] = []
-        for _ in 0..<10 {
-            candidates.append(directory.appendingPathComponent("rubrics/default-photography.json"))
-            if directory.path == "/" {
-                break
-            }
-            directory.deleteLastPathComponent()
-        }
-        return candidates
     }
 }
