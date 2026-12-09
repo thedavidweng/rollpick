@@ -61,7 +61,19 @@ private struct FeaturePrintResult: Sendable {
 }
 
 private struct BenchMeasurement {
+    let fileURL: URL
     let format: AssetFormat
+    let decodeMs: Double
+    let encodeMs: Double
+    let width: Int
+    let height: Int
+    let usedFallbackFullDecode: Bool
+    let visionMs: Double?
+}
+
+private struct BenchFileOutput: Codable {
+    let file: String
+    let format: String
     let decodeMs: Double
     let encodeMs: Double
     let width: Int
@@ -89,6 +101,7 @@ private struct BenchCommandOutput: Codable {
     let maximumPixelSize: Int
     let assetCount: Int
     let formats: [BenchFormatOutput]
+    let files: [BenchFileOutput]
 }
 
 private final class ProgressRecorder: @unchecked Sendable {
@@ -420,16 +433,29 @@ enum CLICommands {
             throw CLIError.runtime("no supported image assets found in \(rootURL.path)")
         }
 
+        var fileURLs: [URL] = []
+        var seenFileURLs: Set<URL> = []
+        for asset in assets {
+            for fileURL in asset.allFileURLs where seenFileURLs.insert(fileURL).inserted {
+                fileURLs.append(fileURL)
+            }
+        }
+
         let extractor = ImageIORenditionExtractor()
         let visionExtractor = VisionFeaturePrintExtractor()
         let benchmarkVision = command.hasFlag("vision")
         var measurements: [BenchMeasurement] = []
-        for asset in assets {
+        for fileURL in fileURLs {
+            let fileAsset = LogicalAsset(
+                captureStem: fileURL.deletingPathExtension().lastPathComponent,
+                primaryFileURL: fileURL,
+                fileSizeBytes: 0
+            )
             let rendition: RenditionResult
             do {
-                rendition = try await extractor.extractRendition(for: asset, maximumPixelSize: maximumPixelSize)
+                rendition = try await extractor.extractRendition(for: fileAsset, maximumPixelSize: maximumPixelSize)
             } catch {
-                throw CLIError.runtime("rendition failed for \(asset.captureStem): \(error.localizedDescription)")
+                throw CLIError.runtime("rendition failed for \(fileURL.lastPathComponent): \(error.localizedDescription)")
             }
             var visionMs: Double?
             if benchmarkVision {
@@ -437,13 +463,14 @@ enum CLICommands {
                 do {
                     _ = try await visionExtractor.featurePrint(forJPEGData: rendition.jpegData)
                 } catch {
-                    throw CLIError.runtime("Vision FeaturePrint failed for \(asset.captureStem): \(error.localizedDescription)")
+                    throw CLIError.runtime("Vision FeaturePrint failed for \(fileURL.lastPathComponent): \(error.localizedDescription)")
                 }
                 visionMs = CLIFormat.milliseconds(started.duration(to: ContinuousClock.now))
             }
             measurements.append(
                 BenchMeasurement(
-                    format: asset.primaryFormat,
+                    fileURL: fileURL,
+                    format: fileAsset.primaryFormat,
                     decodeMs: rendition.decodeMs,
                     encodeMs: rendition.encodeMs,
                     width: rendition.width,
@@ -463,7 +490,19 @@ enum CLICommands {
                     directory: rootURL.path,
                     maximumPixelSize: maximumPixelSize,
                     assetCount: measurements.count,
-                    formats: rows
+                    formats: rows,
+                    files: measurements.map { measurement in
+                        BenchFileOutput(
+                            file: measurement.fileURL.path,
+                            format: measurement.format.rawValue,
+                            decodeMs: measurement.decodeMs,
+                            encodeMs: measurement.encodeMs,
+                            width: measurement.width,
+                            height: measurement.height,
+                            usedFallbackFullDecode: measurement.usedFallbackFullDecode,
+                            visionMs: measurement.visionMs
+                        )
+                    }
                 )
             )
         } else {
