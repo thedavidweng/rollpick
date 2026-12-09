@@ -6,6 +6,9 @@
 .swiftpm/
 DerivedData/
 
+# Release artifacts
+dist/
+
 # Rollpick local state
 .rollpick/
 *.sqlite*

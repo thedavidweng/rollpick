@@ -10,32 +10,88 @@ Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large
 - **Burst-aware**: visually similar frames are grouped before culling, and 2–6 surviving burst frames are compared directly so only the strongest champion is picked.
 - **Auditable cache**: every answer is keyed by a deterministic canonical question hash, so rubric edits invalidate only the questions that changed.
 
-## Repository layout
+## Quickstart: Rollpick.app
 
-- `Sources/RollpickCore` — shared models, Google-native and System One Decisions wire contracts, rubric loader, cache and output protocols
-- `Sources/RollpickCLI` — `rollpick` command-line executable
-- `Sources/RollpickApp` — native macOS app shell (pure AppKit, no SwiftUI)
-- `Tests/RollpickCoreTests` — contract tests
-- `rubrics/default-photography.json` — generic photography culling rubric
+Download `Rollpick-v0.1.0-macos-arm64.zip` from the GitHub release, unzip it, and open `Rollpick.app`. The release is ad-hoc signed rather than notarized; if Gatekeeper warns, control-click the app and choose **Open**.
 
-## Threshold scale
-
-`weightedScore` is normalized to `0.0...1.0`. Rubric `pickMinScore`, `reviewMinScore`, and every `starCutoffs` value use that same normalized scale and are validated during rubric loading. `hardRejectThreshold` and `minConfidence` are hard-gate probabilities on `0.01...0.99`. `rollpick report --pick-min 0.65` compares stored normalized weighted scores directly against `0.65`, and `rollpick eval --sweep` covers normalized thresholds from `0.0` through `1.0`.
-
-## Build and test
+The app can also be built locally:
 
 ```sh
-mise run gate
+mise run app
+open dist/Rollpick.app
 ```
 
-The gate builds and tests with warnings as errors and verifies that `RollpickApp` contains no SwiftUI imports.
+The signed bundle is written to `dist/Rollpick.app`, and the distributable zip is written beside it. `dist/` is ignored by git. To produce a versioned artifact explicitly:
+
+```sh
+VERSION=0.1.0 mise run app
+```
+
+The bundle embeds the headless CLI at:
+
+```sh
+dist/Rollpick.app/Contents/MacOS/rollpick
+```
+
+## Quickstart: `rollpick` CLI
+
+Build the CLI locally:
+
+```sh
+swift build
+.build/debug/rollpick --help
+```
+
+Scan a folder and persist the default report to `<folder>/.rollpick/report.json`:
+
+```sh
+rollpick scan photos/
+```
+
+Use machine-readable output, a custom rubric, or a custom report path:
+
+```sh
+rollpick scan photos/ --json
+rollpick scan photos/ --rubric rubric.json --report cull-report.json
+```
+
+Create and validate rubrics:
+
+```sh
+rollpick rubric init rubric.json
+rollpick rubric validate rubric.json
+rollpick rubric validate rubric.json --json
+```
+
+Reclassify a report after changing normalized thresholds:
+
+```sh
+rollpick report photos/.rollpick/report.json --pick-min 0.7
+rollpick report photos/.rollpick/report.json --review-min 0.5 --out adjusted-report.json
+```
+
+Preview or write outputs. Dry-run is the default; `--yes` is required for mutations:
+
+```sh
+rollpick apply photos/.rollpick/report.json --xmp
+rollpick apply photos/.rollpick/report.json --xmp --finder-tags --yes
+rollpick apply photos/.rollpick/report.json --xmp --finder-tags --photos --yes
+```
+
+Evaluate a labeled manifest and benchmark local rendition performance:
+
+```sh
+rollpick eval labels.json --report photos/.rollpick/report.json --sweep
+rollpick bench photos/ --limit 100
+rollpick bench photos/ --vision --json
+```
 
 ## Decisions providers
 
 `rollpick scan` defaults to Google AI Studio's native wire format:
 
 ```sh
-rollpick scan <dir> --provider google
+rollpick scan photos/ --provider google
 ```
 
 Google keys resolve in this order: `--api-key`, `GEMINI_API_KEY`, then `GEMINI_DECISION_API_KEY`.
@@ -43,7 +99,7 @@ Google keys resolve in this order: `--api-key`, `GEMINI_API_KEY`, then `GEMINI_D
 OpenRouter uses the System One-compatible wire format, bearer authentication, endpoint `https://openrouter.ai/api/alpha/decisions`, and the `google/gemini-decision-1` model for the default rubric:
 
 ```sh
-rollpick scan <dir> --provider openrouter
+rollpick scan photos/ --provider openrouter
 ```
 
 OpenRouter keys resolve from `--api-key` or `OPENROUTER_API_KEY`.
@@ -51,7 +107,7 @@ OpenRouter keys resolve from `--api-key` or `OPENROUTER_API_KEY`.
 Custom System One-compatible endpoints use the same wire format and can be configured explicitly:
 
 ```sh
-rollpick scan <dir> \
+rollpick scan photos/ \
   --provider systemone \
   --endpoint <endpoint-url> \
   --model <provider/model-id>
@@ -60,6 +116,55 @@ rollpick scan <dir> \
 System One keys resolve in this order: `--api-key`, `ROLLPICK_API_KEY`, then `OPENROUTER_API_KEY`. A key may be omitted only when the endpoint host is `127.0.0.1` or `localhost`. Use `--model <id>` with any provider to override the rubric's model ID.
 
 The macOS app's API Settings sheet stores provider, endpoint, and model choices in `UserDefaults`; API keys remain in Keychain and are never displayed after entry.
+
+## Outputs and safety
+
+Rollpick never moves or rewrites original image data. Applying culling results can write only the outputs you select:
+
+- **XMP**: conservative sidecar merges, plus optional embedded XMP for JPEGs where supported. Existing metadata is preserved; Rollpick merges only the fields it owns.
+- **Finder tags**: Rollpick-managed verdict tags are replaced without removing unrelated user tags.
+- **Photos ratings**: on macOS 27 where the PhotoKit rating API is available, star ratings can be written to matching Apple Photos assets after you explicitly apply them.
+
+Reports, scan caches, and restored app sessions live in the scanned folder's `.rollpick/` directory unless you choose different paths.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `P` / `X` / `U` | Mark selected photo as Pick, Reject, or Review |
+| `1`–`5` | Set star rating |
+| `0` | Clear star rating |
+| `Space` | Open or close Quick Look |
+| `⌘⏎` | Reveal selected photo in Finder |
+| Arrow keys | Move through the photo grid |
+| `⌘1`–`⌘5` | Switch photo filters |
+| `⌘O` | Open a photo folder |
+| `⌘R` | Scan with Gemini |
+| `⌘⇧A` | Apply XMP, Finder tags, and Photos outputs |
+| `⌘⇧R` | Load a custom rubric JSON |
+| `⌘⌥I` | Show or hide the inspector |
+| `?` | Show the shortcut guide |
+
+## Threshold scale
+
+`weightedScore` is normalized to `0.0...1.0`. Rubric `pickMinScore`, `reviewMinScore`, and every `starCutoffs` value use that same normalized scale and are validated during rubric loading. `hardRejectThreshold` and `minConfidence` are hard-gate probabilities on `0.01...0.99`. `rollpick report --pick-min 0.65` compares stored normalized weighted scores directly against `0.65`, and `rollpick eval --sweep` covers normalized thresholds from `0.0` through `1.0`.
+
+## Repository layout
+
+- `Sources/RollpickCore` — shared models, Google-native and System One Decisions wire contracts, rubric loader, cache and output protocols
+- `Sources/RollpickCLI` — `rollpick` command-line executable
+- `Sources/RollpickApp` — native macOS app shell (pure AppKit, no SwiftUI)
+- `Tests/RollpickCoreTests` — contract tests
+- `rubrics/default-photography.json` — generic photography culling rubric
+- `scripts/build-app.sh` — signed release bundle packager
+
+## Build and test
+
+```sh
+mise run gate
+```
+
+The gate builds and tests with warnings as errors and verifies that `RollpickApp` contains no SwiftUI imports. CI runs the same build, test, and pure-AppKit checks in one slim macOS job.
 
 ## Status
 

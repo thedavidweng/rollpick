@@ -18,5 +18,8 @@ if rg --fixed-strings -n "import SwiftUI" Sources/RollpickApp; then
 fi
 """
 
+[tasks.app]
+run = "./scripts/build-app.sh"
+
 [tasks.gate]
 run = "mise run build ::: test ::: hygiene"
