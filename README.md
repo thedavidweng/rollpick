@@ -131,19 +131,23 @@ Reports, scan caches, and restored app sessions live in the scanned folder's `.r
 
 | Keys | Action |
 | --- | --- |
-| `P` / `X` / `U` | Mark selected photo as Pick, Reject, or Review |
-| `1`–`5` | Set star rating |
-| `0` | Clear star rating |
+| `P` / `U` / `X` | Mark the selected photo as Pick, Review, or Reject |
+| `1`–`5` / `0` | Set or clear the star rating |
+| `B` | Keep the selected frame and reject the rest of its burst |
+| `⌘Z` / `⇧⌘Z` | Undo or redo marks, ratings, threshold changes, and rubric switches |
+| Arrow keys, `Home`, `End` | Move through the photo grid |
 | `Space` | Open or close Quick Look |
-| `⌘⏎` | Reveal selected photo in Finder |
-| Arrow keys | Move through the photo grid |
-| `⌘1`–`⌘5` | Switch photo filters |
+| `⌘⏎` | Reveal the selected photo in Finder |
+| `⌘1`–`⌘5` | Show All, Picks, Review, Rejects, or Bursts |
 | `⌘O` | Open a photo folder |
-| `⌘R` | Scan with Gemini |
-| `⌘⇧A` | Apply XMP, Finder tags, and Photos outputs |
-| `⌘⇧R` | Load a custom rubric JSON |
-| `⌘⌥I` | Show or hide the inspector |
+| `⌘R` | Run or stop AI Cull |
+| `⇧⌘A` | Preview and apply XMP, Finder tags, and Photos outputs |
+| `⇧⌘R` | Use a custom rubric JSON |
+| `⌘,` | Decisions API settings |
+| `⌥⌘I` | Show or hide the inspector |
 | `?` | Show the shortcut guide |
+
+Marking or rating a photo moves to the next one. Turn this off with **Photo › Move to Next Photo After Marking**. Every mark is saved to `.rollpick/report.json` in the background, so there is nothing to save manually.
 
 ## Threshold scale
 
