@@ -28,7 +28,7 @@ The gate builds and tests with warnings as errors and verifies that `RollpickApp
 
 ## Status
 
-This repository is in early bootstrap. The core contracts compile and are tested; scanners, renditions, API orchestration, metadata writers, and the app UI are intentionally left for later implementation waves.
+Rollpick is an early public preview. The scanner, rendition pipeline, cache, culling engine, metadata writers, headless CLI, and pure AppKit app compile and are covered by contract tests. Gemini Decisions API scans require a user-provided API key.
 
 ## License
 
