@@ -1,0 +1,497 @@
+import CryptoKit
+import Foundation
+
+public enum CullEngineError: Error, Equatable, Sendable {
+    case incompleteResults
+}
+
+public struct CullEngine: Sendable {
+    public struct Progress: Codable, Equatable, Sendable {
+        public let completed: Int
+        public let total: Int
+        public let cachedHits: Int
+        public let apiCalls: Int
+        public let totalInputTokens: Int
+        public let currentStem: String?
+
+        public init(
+            completed: Int,
+            total: Int,
+            cachedHits: Int,
+            apiCalls: Int,
+            totalInputTokens: Int,
+            currentStem: String?
+        ) {
+            self.completed = completed
+            self.total = total
+            self.cachedHits = cachedHits
+            self.apiCalls = apiCalls
+            self.totalInputTokens = totalInputTokens
+            self.currentStem = currentStem
+        }
+    }
+
+    public let maxDecodeConcurrency: Int
+    public let maxNetworkConcurrency: Int
+    public let maximumPixelSize: Int
+    public let apiVersion: String
+    public let enablesBurstChampionPass: Bool
+
+    private let renditionExtractor: any RenditionExtractor
+    private let decisionsClient: DecisionsAPIClient
+    private let answerCache: any AnswerCache
+    private let featurePrintExtractor: (any FeaturePrintExtractor)?
+    private let evaluator: DecisionEvaluator
+
+    public init(
+        renditionExtractor: any RenditionExtractor,
+        decisionsClient: DecisionsAPIClient,
+        answerCache: any AnswerCache,
+        featurePrintExtractor: (any FeaturePrintExtractor)? = nil,
+        evaluator: DecisionEvaluator = DecisionEvaluator(),
+        maxDecodeConcurrency: Int = 4,
+        maxNetworkConcurrency: Int = 16,
+        maximumPixelSize: Int = 1_600,
+        apiVersion: String = "v1beta",
+        enablesBurstChampionPass: Bool = true
+    ) {
+        self.renditionExtractor = renditionExtractor
+        self.decisionsClient = decisionsClient
+        self.answerCache = answerCache
+        self.featurePrintExtractor = featurePrintExtractor
+        self.evaluator = evaluator
+        self.maxDecodeConcurrency = max(1, maxDecodeConcurrency)
+        self.maxNetworkConcurrency = max(1, maxNetworkConcurrency)
+        self.maximumPixelSize = max(1, maximumPixelSize)
+        self.apiVersion = apiVersion
+        self.enablesBurstChampionPass = enablesBurstChampionPass
+    }
+
+    public func cull(
+        assets: [LogicalAsset],
+        rubric: RubricConfig,
+        thresholds: ThresholdPolicy? = nil,
+        progress: (@Sendable (Progress) -> Void)? = nil
+    ) async throws -> CullReport {
+        try Task.checkCancellation()
+        let tracker = ProgressTracker(total: assets.count, sink: progress)
+        let decodeSemaphore = AsyncSemaphore(permits: maxDecodeConcurrency)
+        let networkSemaphore = AsyncSemaphore(permits: maxNetworkConcurrency)
+        let questionCacheKeys = RubricLoader.questionCacheKeys(for: rubric)
+
+        var stageOneResults: [StageOneResult?] = Array(repeating: nil, count: assets.count)
+        try await withThrowingTaskGroup(of: StageOneResult.self) { group in
+            for (index, asset) in assets.enumerated() {
+                group.addTask {
+                    let result = try await self.evaluateAsset(
+                        asset: asset,
+                        index: index,
+                        rubric: rubric,
+                        thresholds: thresholds,
+                        questionCacheKeys: questionCacheKeys,
+                        decodeSemaphore: decodeSemaphore,
+                        networkSemaphore: networkSemaphore
+                    )
+                    await tracker.photoCompleted(
+                        stem: asset.captureStem,
+                        cachedHits: result.cachedHits,
+                        apiCalls: result.apiCalls,
+                        inputTokens: result.inputTokens
+                    )
+                    return result
+                }
+            }
+            for try await result in group {
+                stageOneResults[result.index] = result
+            }
+        }
+
+        let compactResults = stageOneResults.compactMap { $0 }
+        guard compactResults.count == assets.count else {
+            throw CullEngineError.incompleteResults
+        }
+        try Task.checkCancellation()
+
+        let finalResults = try await applyBurstChampions(
+            to: compactResults,
+            rubric: rubric,
+            thresholds: thresholds,
+            questionCacheKeys: questionCacheKeys,
+            networkSemaphore: networkSemaphore,
+            tracker: tracker
+        )
+
+        return CullReport(
+            model: rubric.model,
+            rubricVersion: rubric.version,
+            generatedAt: Date(),
+            evaluations: finalResults.sorted { $0.index < $1.index }.map(\.evaluation)
+        )
+    }
+
+    private func evaluateAsset(
+        asset: LogicalAsset,
+        index: Int,
+        rubric: RubricConfig,
+        thresholds: ThresholdPolicy?,
+        questionCacheKeys: [String: String],
+        decodeSemaphore: AsyncSemaphore,
+        networkSemaphore: AsyncSemaphore
+    ) async throws -> StageOneResult {
+        try Task.checkCancellation()
+        await decodeSemaphore.wait()
+        do {
+            try Task.checkCancellation()
+        } catch {
+            await decodeSemaphore.signal()
+            throw error
+        }
+        let rendition: RenditionResult
+        do {
+            rendition = try await renditionExtractor.extractRendition(
+                for: asset,
+                maximumPixelSize: maximumPixelSize
+            )
+            await decodeSemaphore.signal()
+        } catch {
+            await decodeSemaphore.signal()
+            throw error
+        }
+        try Task.checkCancellation()
+
+        let questionIDs = rubric.hardGates.map(\.id) + rubric.aestheticScores.map(\.id)
+        var answers: [String: DecisionAnswer] = [:]
+        var missingQuestionIDs: Set<String> = []
+        var cacheKeysByQuestionID: [String: String] = [:]
+        var cachedHits = 0
+
+        for questionID in questionIDs {
+            guard let canonicalHash = questionCacheKeys[questionID] else {
+                continue
+            }
+            let cacheKey = SQLiteAnswerCache.makeCacheKey(
+                renditionSHA256: rendition.sha256Hex,
+                model: rubric.model,
+                apiVersion: apiVersion,
+                resolution: rubric.resolution,
+                canonicalQuestionHash: canonicalHash
+            )
+            cacheKeysByQuestionID[questionID] = cacheKey
+            if let cachedAnswer = try await answerCache.cachedAnswer(forKey: cacheKey) {
+                answers[questionID] = cachedAnswer
+                cachedHits += 1
+            } else {
+                missingQuestionIDs.insert(questionID)
+            }
+            try Task.checkCancellation()
+        }
+
+        var usage: DecisionUsage?
+        var apiCalls = 0
+        if !missingQuestionIDs.isEmpty {
+            let request = decisionsClient.buildSinglePhotoRequest(
+                jpegData: rendition.jpegData,
+                rubric: rubric,
+                questionKeys: missingQuestionIDs
+            )
+            try Task.checkCancellation()
+            await networkSemaphore.wait()
+            do {
+                try Task.checkCancellation()
+            } catch {
+                await networkSemaphore.signal()
+                throw error
+            }
+            let response: CreateDecisionResponse
+            do {
+                response = try await decisionsClient.createDecision(request)
+                await networkSemaphore.signal()
+            } catch {
+                await networkSemaphore.signal()
+                throw error
+            }
+            apiCalls = 1
+            usage = response.usage
+
+            for questionID in missingQuestionIDs {
+                guard let answer = response.answers[questionID], let cacheKey = cacheKeysByQuestionID[questionID] else {
+                    continue
+                }
+                answers[questionID] = answer
+                try await storeAnswerInCache(answer, forKey: cacheKey, rubric: rubric)
+            }
+        }
+
+        let evaluation = evaluator.evaluate(
+            asset: asset,
+            answers: answers,
+            rubric: rubric,
+            thresholds: thresholds,
+            isBurstChampion: false,
+            tokenUsage: usage,
+            cachedQuestionCount: cachedHits
+        )
+        let retainsJPEGForBurst = asset.burstGroupID != nil && evaluation.verdict != .reject
+        return StageOneResult(
+            index: index,
+            asset: asset,
+            renditionSHA256: rendition.sha256Hex,
+            jpegData: retainsJPEGForBurst ? rendition.jpegData : nil,
+            answers: answers,
+            evaluation: evaluation,
+            cachedHits: cachedHits,
+            apiCalls: apiCalls,
+            inputTokens: usage?.totalInputTokens ?? 0
+        )
+    }
+
+    private func applyBurstChampions(
+        to results: [StageOneResult],
+        rubric: RubricConfig,
+        thresholds: ThresholdPolicy?,
+        questionCacheKeys: [String: String],
+        networkSemaphore: AsyncSemaphore,
+        tracker: ProgressTracker
+    ) async throws -> [StageOneResult] {
+        guard enablesBurstChampionPass, let burstQuestionHash = questionCacheKeys[rubric.burstComparison.id] else {
+            return results
+        }
+
+        let grouped = Dictionary(grouping: results) { result in
+            result.asset.burstGroupID
+        }
+        let eligibleGroups = grouped.compactMap { groupID, members -> [StageOneResult]? in
+            guard groupID != nil else {
+                return nil
+            }
+            let survivors = members.filter { $0.evaluation.verdict != .reject }
+            guard survivors.count >= rubric.burstComparison.minimumFrames,
+                survivors.count <= min(rubric.burstComparison.maximumFrames, 6)
+            else {
+                return nil
+            }
+            return survivors.sorted { $0.asset.captureStem < $1.asset.captureStem }
+        }
+
+        guard !eligibleGroups.isEmpty else {
+            return results
+        }
+
+        var updatedResults = results
+        try await withThrowingTaskGroup(of: BurstChampionResult?.self) { group in
+            for members in eligibleGroups {
+                group.addTask {
+                    try await self.evaluateBurstGroup(
+                        members: members,
+                        rubric: rubric,
+                        burstQuestionHash: burstQuestionHash,
+                        networkSemaphore: networkSemaphore,
+                        tracker: tracker
+                    )
+                }
+            }
+            for try await burstResult in group {
+                guard let burstResult else {
+                    continue
+                }
+                for member in burstResult.members {
+                    guard let position = updatedResults.firstIndex(where: { $0.index == member.index }) else {
+                        continue
+                    }
+                    var updatedMember = member
+                    let isChampion = member.index == burstResult.championIndex
+                    updatedMember.evaluation = evaluator.evaluate(
+                        asset: member.asset,
+                        answers: member.answers,
+                        rubric: rubric,
+                        thresholds: thresholds,
+                        isBurstChampion: isChampion,
+                        tokenUsage: member.evaluation.tokenUsage,
+                        cachedQuestionCount: member.evaluation.cachedQuestionCount
+                    )
+                    updatedResults[position] = updatedMember
+                }
+            }
+        }
+        return updatedResults
+    }
+
+    private func evaluateBurstGroup(
+        members: [StageOneResult],
+        rubric: RubricConfig,
+        burstQuestionHash: String,
+        networkSemaphore: AsyncSemaphore,
+        tracker: ProgressTracker
+    ) async throws -> BurstChampionResult? {
+        try Task.checkCancellation()
+        let labels = ["A", "B", "C", "D", "E", "F"]
+        var candidates: [(label: String, jpegData: Data)] = []
+        for (index, member) in members.enumerated() {
+            guard let jpegData = member.jpegData else {
+                return nil
+            }
+            candidates.append((label: labels[index], jpegData: jpegData))
+        }
+        let sortedSHA256s = members.map(\.renditionSHA256).sorted()
+        let combinedSHA256 = sha256Hex(sortedSHA256s.map { "\($0.utf8.count):\($0)" }.joined(separator: "|"))
+        let cacheKey = SQLiteAnswerCache.makeCacheKey(
+            renditionSHA256: combinedSHA256,
+            model: rubric.model,
+            apiVersion: apiVersion,
+            resolution: rubric.resolution,
+            canonicalQuestionHash: burstQuestionHash
+        )
+
+        let answer: DecisionAnswer
+        let cacheHit: Bool
+        var apiCalls = 0
+        var inputTokens = 0
+        if let cachedAnswer = try await answerCache.cachedAnswer(forKey: cacheKey) {
+            answer = cachedAnswer
+            cacheHit = true
+        } else {
+            let request = decisionsClient.buildBurstComparisonRequest(candidates: candidates, rubric: rubric)
+            await networkSemaphore.wait()
+            do {
+                try Task.checkCancellation()
+            } catch {
+                await networkSemaphore.signal()
+                throw error
+            }
+            let response: CreateDecisionResponse
+            do {
+                response = try await decisionsClient.createDecision(request)
+                await networkSemaphore.signal()
+            } catch {
+                await networkSemaphore.signal()
+                throw error
+            }
+            apiCalls = 1
+            inputTokens = response.usage?.totalInputTokens ?? 0
+            cacheHit = false
+            guard let burstAnswer = response.answers[rubric.burstComparison.id] else {
+                await tracker.burstCompleted(
+                    stem: members.first?.asset.captureStem,
+                    cacheHit: false,
+                    apiCalls: apiCalls,
+                    inputTokens: inputTokens
+                )
+                return nil
+            }
+            try await storeAnswerInCache(burstAnswer, forKey: cacheKey, rubric: rubric)
+            answer = burstAnswer
+        }
+        await tracker.burstCompleted(
+            stem: members.first?.asset.captureStem,
+            cacheHit: cacheHit,
+            apiCalls: apiCalls,
+            inputTokens: inputTokens
+        )
+
+        guard case let .choice(choice, _, _) = answer, choice != "tie",
+            let selectedPosition = labels.firstIndex(of: choice), selectedPosition < members.count
+        else {
+            return nil
+        }
+        return BurstChampionResult(members: members, championIndex: members[selectedPosition].index)
+    }
+
+    private func storeAnswerInCache(_ answer: DecisionAnswer, forKey key: String, rubric: RubricConfig) async throws {
+        if let sqliteCache = answerCache as? SQLiteAnswerCache {
+            try await sqliteCache.storeAnswer(answer, forKey: key, model: rubric.model, apiVersion: apiVersion)
+        } else {
+            try await answerCache.storeAnswer(answer, forKey: key)
+        }
+    }
+
+    private func sha256Hex(_ string: String) -> String {
+        SHA256.hash(data: Data(string.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private struct StageOneResult: Sendable {
+    let index: Int
+    let asset: LogicalAsset
+    let renditionSHA256: String
+    let jpegData: Data?
+    let answers: [String: DecisionAnswer]
+    var evaluation: PhotoEvaluation
+    let cachedHits: Int
+    let apiCalls: Int
+    let inputTokens: Int
+}
+
+private struct BurstChampionResult: Sendable {
+    let members: [StageOneResult]
+    let championIndex: Int
+}
+
+private actor ProgressTracker {
+    private var completed = 0
+    private var cachedHits = 0
+    private var apiCalls = 0
+    private var totalInputTokens = 0
+    private let total: Int
+    private let sink: (@Sendable (CullEngine.Progress) -> Void)?
+
+    init(total: Int, sink: (@Sendable (CullEngine.Progress) -> Void)?) {
+        self.total = total
+        self.sink = sink
+    }
+
+    func photoCompleted(stem: String, cachedHits: Int, apiCalls: Int, inputTokens: Int) {
+        completed += 1
+        self.cachedHits += cachedHits
+        self.apiCalls += apiCalls
+        totalInputTokens += inputTokens
+        emit(currentStem: stem)
+    }
+
+    func burstCompleted(stem: String?, cacheHit: Bool, apiCalls: Int, inputTokens: Int) {
+        cachedHits += cacheHit ? 1 : 0
+        self.apiCalls += apiCalls
+        totalInputTokens += inputTokens
+        emit(currentStem: stem)
+    }
+
+    private func emit(currentStem: String?) {
+        sink?(
+            CullEngine.Progress(
+                completed: completed,
+                total: total,
+                cachedHits: cachedHits,
+                apiCalls: apiCalls,
+                totalInputTokens: totalInputTokens,
+                currentStem: currentStem
+            )
+        )
+    }
+}
+
+private actor AsyncSemaphore {
+    private var permits: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(permits: Int) {
+        self.permits = max(0, permits)
+    }
+
+    func wait() async {
+        if permits > 0 {
+            permits -= 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func signal() {
+        if let waiter = waiters.first {
+            waiters.removeFirst()
+            waiter.resume()
+        } else {
+            permits += 1
+        }
+    }
+}
