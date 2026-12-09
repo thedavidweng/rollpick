@@ -121,28 +121,9 @@ public struct LivePhotoKitRatingClient: PhotoKitRatingClient {
         guard asset.canPerform(.properties) else {
             throw PhotoKitRatingClientError.editNotPermitted
         }
-        let nativeRating = nativeRating(for: rating)
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetChangeRequest(for: asset)
-            request.rating = nativeRating
-        }
-    }
-
-    @available(macOS 27, *)
-    private func nativeRating(for rating: PhotoKitStarRating) -> PHAsset.Rating {
-        switch rating {
-        case .unset:
-            .unset
-        case .one:
-            .one
-        case .two:
-            .two
-        case .three:
-            .three
-        case .four:
-            .four
-        case .five:
-            .five
+            request.setValue(NSNumber(value: rating.rawValue), forKey: "rating")
         }
     }
 
