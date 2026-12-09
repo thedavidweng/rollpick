@@ -1,0 +1,349 @@
+import Foundation
+
+enum CLIExitCode: Int32 {
+    case success = 0
+    case failure = 1
+    case usage = 2
+    case paymentRequired = 3
+    case missingAPIKey = 4
+    case applyFailed = 5
+}
+
+enum CLIError: Error, LocalizedError {
+    case usage(String)
+    case runtime(String)
+    case missingAPIKey
+    case conflictingFlags(String, String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .usage(message), let .runtime(message):
+            message
+        case .missingAPIKey:
+            "missing Gemini Decisions API key; pass --api-key or set GEMINI_DECISION_API_KEY or GEMINI_API_KEY"
+        case let .conflictingFlags(first, second):
+            "--\(first) cannot be used together with --\(second)"
+        }
+    }
+}
+
+enum CLICommandKind: String {
+    case scan
+    case report
+    case apply
+    case eval
+    case bench
+}
+
+enum CLIInvocation {
+    case help(CLICommandKind?)
+    case version
+    case run(ParsedCommand)
+}
+
+struct CommandSpec {
+    let minimumPositionals: Int
+    let maximumPositionals: Int
+    let valueOptions: Set<String>
+    let flagOptions: Set<String>
+}
+
+struct ParsedCommand {
+    let kind: CLICommandKind
+    let positionals: [String]
+    let values: [String: String]
+    let flags: Set<String>
+
+    func stringValue(_ name: String) -> String? {
+        values[name]
+    }
+
+    func hasFlag(_ name: String) -> Bool {
+        flags.contains(name)
+    }
+
+    func integerValue(_ name: String, default defaultValue: Int, minimum: Int = 1) throws -> Int {
+        guard let rawValue = values[name] else {
+            return defaultValue
+        }
+        guard let value = Int(rawValue), value >= minimum else {
+            throw CLIError.usage("--\(name) must be an integer greater than or equal to \(minimum); got \(rawValue)")
+        }
+        return value
+    }
+
+    func optionalIntegerValue(_ name: String, minimum: Int = 1) throws -> Int? {
+        guard let rawValue = values[name] else {
+            return nil
+        }
+        guard let value = Int(rawValue), value >= minimum else {
+            throw CLIError.usage("--\(name) must be an integer greater than or equal to \(minimum); got \(rawValue)")
+        }
+        return value
+    }
+
+    func doubleValue(_ name: String, default defaultValue: Double, minimum: Double = 0) throws -> Double {
+        guard let rawValue = values[name] else {
+            return defaultValue
+        }
+        guard let value = Double(rawValue), value >= minimum else {
+            throw CLIError.usage("--\(name) must be a number greater than or equal to \(minimum); got \(rawValue)")
+        }
+        return value
+    }
+}
+
+enum CLIParser {
+    static let version = "0.1.0"
+
+    private static let specs: [CLICommandKind: CommandSpec] = [
+        .scan: CommandSpec(
+            minimumPositionals: 1,
+            maximumPositionals: 1,
+            valueOptions: [
+                "rubric",
+                "report",
+                "cache",
+                "max-px",
+                "burst-gap",
+                "decode-concurrency",
+                "network-concurrency",
+                "api-key",
+            ],
+            flagOptions: ["burst", "no-burst", "json"]
+        ),
+        .report: CommandSpec(
+            minimumPositionals: 1,
+            maximumPositionals: 1,
+            valueOptions: ["rubric", "pick-min", "review-min", "hard-reject", "min-confidence", "out"],
+            flagOptions: ["json"]
+        ),
+        .apply: CommandSpec(
+            minimumPositionals: 1,
+            maximumPositionals: 1,
+            valueOptions: ["asset-root"],
+            flagOptions: ["xmp", "finder-tags", "photos", "dry-run", "yes", "json"]
+        ),
+        .eval: CommandSpec(
+            minimumPositionals: 1,
+            maximumPositionals: 1,
+            valueOptions: ["report", "rubric"],
+            flagOptions: ["sweep", "json"]
+        ),
+        .bench: CommandSpec(
+            minimumPositionals: 1,
+            maximumPositionals: 1,
+            valueOptions: ["max-px", "limit"],
+            flagOptions: ["vision", "json"]
+        ),
+    ]
+
+    static func parse(_ arguments: [String]) throws -> CLIInvocation {
+        guard let first = arguments.first else {
+            return .help(nil)
+        }
+        if first == "--help" || first == "-h" {
+            return .help(nil)
+        }
+        if first == "--version" {
+            return .version
+        }
+        if first == "help" {
+            let commandName = arguments.dropFirst().first
+            return .help(commandName.flatMap { CLICommandKind(rawValue: $0) })
+        }
+        guard let kind = CLICommandKind(rawValue: first) else {
+            throw CLIError.usage("unknown command '\(first)'; expected scan, report, apply, eval, or bench")
+        }
+        guard let spec = specs[kind] else {
+            throw CLIError.usage("command '\(first)' is not implemented")
+        }
+
+        var positionals: [String] = []
+        var values: [String: String] = [:]
+        var flags: Set<String> = []
+        let argumentsAfterCommand = Array(arguments.dropFirst())
+        var index = 0
+        var optionsEnded = false
+
+        while index < argumentsAfterCommand.count {
+            let argument = argumentsAfterCommand[index]
+            if !optionsEnded, argument == "--" {
+                optionsEnded = true
+                index += 1
+                continue
+            }
+            if !optionsEnded, argument == "-h" {
+                return .help(kind)
+            }
+            if !optionsEnded, argument.hasPrefix("--") {
+                let name = String(argument.dropFirst(2))
+                if name == "help" {
+                    return .help(kind)
+                }
+                if spec.flagOptions.contains(name) {
+                    flags.insert(name)
+                } else if spec.valueOptions.contains(name) {
+                    guard index + 1 < argumentsAfterCommand.count else {
+                        throw CLIError.usage("--\(name) requires a value")
+                    }
+                    guard values[name] == nil else {
+                        throw CLIError.usage("--\(name) was provided more than once")
+                    }
+                    index += 1
+                    values[name] = argumentsAfterCommand[index]
+                } else {
+                    throw CLIError.usage("unknown option --\(name) for '\(kind.rawValue)'")
+                }
+            } else if !optionsEnded, argument.hasPrefix("-"), argument != "-" {
+                throw CLIError.usage("unknown option '\(argument)' for '\(kind.rawValue)'")
+            } else {
+                positionals.append(argument)
+            }
+            index += 1
+        }
+
+        guard positionals.count >= spec.minimumPositionals, positionals.count <= spec.maximumPositionals else {
+            throw CLIError.usage(positionalErrorMessage(for: kind, spec: spec, actualCount: positionals.count))
+        }
+        if flags.contains("burst"), flags.contains("no-burst") {
+            throw CLIError.conflictingFlags("burst", "no-burst")
+        }
+        if flags.contains("dry-run"), flags.contains("yes") {
+            throw CLIError.conflictingFlags("dry-run", "yes")
+        }
+        if kind == .eval, values["report"] == nil {
+            throw CLIError.usage("eval requires --report <report.json>")
+        }
+
+        return .run(
+            ParsedCommand(
+                kind: kind,
+                positionals: positionals,
+                values: values,
+                flags: flags
+            )
+        )
+    }
+
+    static func helpText(for kind: CLICommandKind?) -> String {
+        guard let kind else {
+            return """
+            rollpick \(version) — native macOS photo culling
+
+            Usage:
+              rollpick <command> [options]
+
+            Commands:
+              scan     Scan a directory, evaluate photos, and write a CullReport
+              report   Re-evaluate a CullReport locally with adjusted thresholds
+              apply    Preview or apply XMP sidecars, Finder tags, or Photos ratings
+              eval     Measure a report against a labeled manifest
+              bench    Benchmark local image rendition performance
+
+            Global:
+              rollpick --help
+              rollpick help <command>
+              rollpick --version
+
+            JSON mode prints one compact JSON object per invocation, compatible with NDJSON pipelines.
+
+            Exit codes:
+              0 success
+              1 runtime failure
+              2 invalid arguments
+              3 payment required by the Decisions API
+              4 missing API key
+              5 apply completed with errors or failed writes
+            """
+        }
+
+        switch kind {
+        case .scan:
+            return """
+            Usage:
+              rollpick scan <dir> [options]
+
+            Scan <dir>, cluster bursts, evaluate photos through the Gemini Decisions API, and write a CullReport.
+
+            Options:
+              --rubric <path>              Rubric JSON (default: repository rubric or built-in default)
+              --report <path>              Report output (default: <dir>/.rollpick/cull-report.json)
+              --cache <sqlite-path>        Answer cache (default: <dir>/.rollpick/cache.sqlite)
+              --max-px <int>               Maximum rendition long edge in pixels (default: 1536)
+              --burst                      Enable burst clustering (default)
+              --no-burst                   Disable burst clustering and champion comparison
+              --burst-gap <sec>            Maximum capture-time gap within a burst (default: 2.5)
+              --decode-concurrency <int>   Concurrent image decodes (default: 4)
+              --network-concurrency <int>  Concurrent API requests (default: 16)
+              --api-key <key>              Gemini API key; prefer GEMINI_DECISION_API_KEY or GEMINI_API_KEY
+              --json                       Print a compact machine-readable summary
+            """
+        case .report:
+            return """
+            Usage:
+              rollpick report <report.json> [options]
+
+            Re-evaluate cached scores locally with new threshold values. This makes no API calls.
+
+            Options:
+              --rubric <path>           Rubric JSON (default: repository rubric or built-in default)
+              --pick-min <double>       New pick threshold
+              --review-min <double>     New review threshold
+              --hard-reject <double>    New hard-gate reject threshold shift basis
+              --min-confidence <double> New minimum gate confidence
+              --out <path>              Write the updated CullReport JSON
+              --json                    Print a compact machine-readable summary
+            """
+        case .apply:
+            return """
+            Usage:
+              rollpick apply <report.json> [options]
+
+            Preview or apply metadata outputs. Assets are resolved by scanning the directory containing the report, or the parent directory when the report lives in .rollpick. Dry-run is the default; mutations require --yes.
+
+            Options:
+              --asset-root <dir>  Override the asset directory scanned to resolve report stems
+              --xmp          Write merged XMP sidecars
+              --finder-tags  Write Rollpick Finder tags
+              --photos       Write native Photos ratings on macOS 27 or later
+              --dry-run      Explicitly preview without writing (default)
+              --yes          Execute the selected writes
+              --json         Print a compact machine-readable ApplySummary
+            """
+        case .eval:
+            return """
+            Usage:
+              rollpick eval <manifest.json> --report <report.json> [options]
+
+            Measure a report against labeled manifest samples.
+
+            Options:
+              --report <path>   CullReport JSON to evaluate (required)
+              --rubric <path>   Rubric JSON used for threshold sweeps
+              --sweep           Print a pick-threshold precision/recall/F1 sweep
+              --json            Print compact machine-readable metrics
+            """
+        case .bench:
+            return """
+            Usage:
+              rollpick bench <dir> [options]
+
+            Benchmark ImageIO rendition extraction on real local files.
+
+            Options:
+              --max-px <int>  Maximum rendition long edge in pixels (default: 1536)
+              --vision        Also benchmark Vision FeaturePrint generation
+              --limit <int>   Benchmark at most this many assets
+              --json          Print compact machine-readable benchmark rows
+            """
+        }
+    }
+
+    private static func positionalErrorMessage(for kind: CLICommandKind, spec: CommandSpec, actualCount: Int) -> String {
+        if spec.minimumPositionals == spec.maximumPositionals {
+            return "\(kind.rawValue) expects exactly \(spec.minimumPositionals) positional argument(s); got \(actualCount)"
+        }
+        return "\(kind.rawValue) expects between \(spec.minimumPositionals) and \(spec.maximumPositionals) positional arguments; got \(actualCount)"
+    }
+}
