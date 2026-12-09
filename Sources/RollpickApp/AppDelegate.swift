@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindowController: MainWindowController?
+    private var pendingFolderURL: URL?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         installMenuBar()
@@ -12,11 +13,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = MainWindowController()
         mainWindowController = controller
         controller.showWindow(nil)
+        controller.finishLaunching()
         NSApp.activate(ignoringOtherApps: true)
+
+        let launchFolderURL = pendingFolderURL ?? Self.commandLineFolderURL()
+        pendingFolderURL = nil
+        if let launchFolderURL {
+            controller.openFolder(launchFolderURL)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: { Self.isDirectory($0) }) else {
+            return
+        }
+        openExternalFolder(url)
+    }
+
+    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
+        let url = URL(fileURLWithPath: filename)
+        guard Self.isDirectory(url) else {
+            return false
+        }
+        openExternalFolder(url)
+        return true
     }
 
     @objc func openFolderMenuAction(_ sender: Any?) {
@@ -31,12 +55,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController?.presentApplySheet()
     }
 
+    @objc func loadRubricMenuAction(_ sender: Any?) {
+        mainWindowController?.chooseCustomRubric()
+    }
+
+    @objc func resetRubricMenuAction(_ sender: Any?) {
+        mainWindowController?.resetToDefaultRubric()
+    }
+
+    @objc func keyboardShortcutsMenuAction(_ sender: Any?) {
+        mainWindowController?.presentKeyboardShortcuts()
+    }
+
     @objc func filterMenuAction(_ sender: NSMenuItem) {
         mainWindowController?.selectFilter(index: sender.tag)
     }
 
     @objc func toggleInspectorMenuAction(_ sender: Any?) {
         mainWindowController?.toggleInspector()
+    }
+
+    private func openExternalFolder(_ url: URL) {
+        if let mainWindowController {
+            mainWindowController.openFolder(url)
+        } else {
+            pendingFolderURL = url
+        }
+    }
+
+    private static func commandLineFolderURL() -> URL? {
+        for argument in CommandLine.arguments.dropFirst() where !argument.hasPrefix("-") {
+            let url = URL(fileURLWithPath: (argument as NSString).expandingTildeInPath)
+            if isDirectory(url) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private static func isDirectory(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey]) else {
+            return false
+        }
+        return values.isDirectory == true
     }
 
     private func installMenuBar() {
@@ -65,6 +126,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: "r"
         )
         scanItem.target = self
+        fileMenu.addItem(.separator())
+        let loadRubricItem = fileMenu.addItem(
+            withTitle: "Load Rubric JSON…",
+            action: #selector(loadRubricMenuAction(_:)),
+            keyEquivalent: "R"
+        )
+        loadRubricItem.keyEquivalentModifierMask = [.command, .shift]
+        loadRubricItem.target = self
+        let resetRubricItem = fileMenu.addItem(
+            withTitle: "Reset to Default Rubric",
+            action: #selector(resetRubricMenuAction(_:)),
+            keyEquivalent: ""
+        )
+        resetRubricItem.target = self
+        fileMenu.addItem(.separator())
         let applyItem = NSMenuItem(
             title: "Apply Outputs…",
             action: #selector(applyMenuAction(_:)),
@@ -107,14 +183,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowItem.submenu = windowMenu
         NSApp.windowsMenu = windowMenu
 
-        NSApp.mainMenu = menuBar
-    }
+        let helpItem = NSMenuItem()
+        menuBar.addItem(helpItem)
+        let helpMenu = NSMenu(title: "Help")
+        let shortcutsItem = helpMenu.addItem(
+            withTitle: "Keyboard Shortcuts",
+            action: #selector(keyboardShortcutsMenuAction(_:)),
+            keyEquivalent: "?"
+        )
+        shortcutsItem.target = self
+        helpItem.submenu = helpMenu
+        NSApp.helpMenu = helpMenu
 
-    private func presentError(_ error: any Error, title: String) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = error.localizedDescription
-        alert.alertStyle = .critical
-        alert.runModal()
+        NSApp.mainMenu = menuBar
     }
 }

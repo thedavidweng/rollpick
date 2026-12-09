@@ -1,6 +1,6 @@
 import AppKit
+import QuartzCore
 import RollpickCore
-
 
 @MainActor
 final class DropContainerView: NSView {
@@ -47,6 +47,42 @@ final class DropContainerView: NSView {
 }
 
 @MainActor
+final class DashedBorderView: NSView {
+    private let dashedLayer = CAShapeLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        dashedLayer.fillColor = NSColor.clear.cgColor
+        dashedLayer.strokeColor = NSColor.tertiaryLabelColor.cgColor
+        dashedLayer.lineWidth = 1.4
+        dashedLayer.lineDashPattern = [7, 5]
+        layer?.addSublayer(dashedLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layout() {
+        super.layout()
+        dashedLayer.frame = bounds
+        dashedLayer.path = CGPath(
+            roundedRect: bounds.insetBy(dx: 1, dy: 1),
+            cornerWidth: 14,
+            cornerHeight: 14,
+            transform: nil
+        )
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        dashedLayer.strokeColor = NSColor.tertiaryLabelColor.cgColor
+    }
+}
+
+@MainActor
 final class RollpickCollectionView: NSCollectionView {
     var keyboardHandler: (@MainActor (NSEvent) -> Bool)?
 
@@ -68,11 +104,14 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     private let scrollView = NSScrollView()
     private let collectionView = RollpickCollectionView(frame: .zero)
     private let layout = NSCollectionViewFlowLayout()
-    private let emptyLabel = NSTextField(labelWithString: "Open a folder to begin culling")
+    private let emptyStateView = DashedBorderView()
+    private let emptyLabel = NSTextField(labelWithString: "")
     private var rows: [PhotoGridRow] = []
     private var columnCount = 3
 
     var onOpenFolder: (@MainActor (URL) -> Void)?
+    var onOpenFolderRequested: (@MainActor () -> Void)?
+    var onKeyboardShortcutsRequested: (@MainActor () -> Void)?
     var onSelectionChanged: (@MainActor (PhotoGridRow?) -> Void)?
 
     init(store: CullSessionStore) {
@@ -112,7 +151,9 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scrollView)
 
-        emptyLabel.font = .systemFont(ofSize: 18, weight: .medium)
+        configureEmptyState()
+
+        emptyLabel.font = .systemFont(ofSize: 15, weight: .medium)
         emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.alignment = .center
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -149,7 +190,7 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     func refresh() {
         let selectedStem = selectedRow?.asset.captureStem
         rows = store.rows
-        emptyLabel.isHidden = !rows.isEmpty
+        updateEmptyState()
         collectionView.reloadData()
 
         if let selectedStem, let index = rows.firstIndex(where: { $0.asset.captureStem == selectedStem }) {
@@ -207,6 +248,67 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         )
     }
 
+    private func configureEmptyState() {
+        emptyStateView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(emptyStateView)
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateView.addSubview(stack)
+
+        let symbolView = NSImageView()
+        let symbol = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: "Photo stack")
+        let configuration = NSImage.SymbolConfiguration(pointSize: 42, weight: .regular)
+        symbolView.image = symbol?.withSymbolConfiguration(configuration)
+        symbolView.contentTintColor = .tertiaryLabelColor
+        symbolView.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(symbolView)
+
+        let title = NSTextField(labelWithString: "Drop a Photo Folder to Start Culling")
+        title.font = .systemFont(ofSize: 19, weight: .semibold)
+        title.alignment = .center
+        stack.addArrangedSubview(title)
+
+        let subtitle = NSTextField(wrappingLabelWithString: "Supports RAW, JPEG, HEIF — non-destructive XMP, Finder Tags & Photos")
+        subtitle.font = .systemFont(ofSize: 12)
+        subtitle.textColor = .secondaryLabelColor
+        subtitle.alignment = .center
+        subtitle.preferredMaxLayoutWidth = 340
+        stack.addArrangedSubview(subtitle)
+
+        let openButton = NSButton(title: "Open Folder…", target: self, action: #selector(openFolderButtonClicked(_:)))
+        openButton.bezelStyle = .rounded
+        openButton.controlSize = .large
+        stack.setCustomSpacing(8, after: subtitle)
+        stack.addArrangedSubview(openButton)
+
+        NSLayoutConstraint.activate([
+            emptyStateView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            emptyStateView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            emptyStateView.widthAnchor.constraint(equalToConstant: 430),
+            emptyStateView.heightAnchor.constraint(equalToConstant: 250),
+
+            stack.centerXAnchor.constraint(equalTo: emptyStateView.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: emptyStateView.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: emptyStateView.leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: emptyStateView.trailingAnchor, constant: -28),
+        ])
+    }
+
+    private func updateEmptyState() {
+        let hasFolder = store.rootURL != nil
+        emptyStateView.isHidden = hasFolder || !rows.isEmpty
+        emptyLabel.isHidden = !hasFolder || !rows.isEmpty
+        if hasFolder {
+            emptyLabel.stringValue = store.assets.isEmpty
+                ? "No supported photos found in this folder."
+                : "No photos match the current filter."
+        }
+    }
+
     private func mutateSelection(_ mutation: (PhotoGridRow) -> Void) {
         guard let row = selectedRow else {
             return
@@ -233,6 +335,11 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     }
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
+        let commandOrControl = event.modifierFlags.intersection([.command, .option, .control])
+        if commandOrControl.isEmpty, event.characters == "?" {
+            onKeyboardShortcutsRequested?()
+            return true
+        }
         if event.modifierFlags.contains(.command), event.keyCode == 36 {
             revealInFinder()
             return true
@@ -323,5 +430,9 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         columnCount = desiredColumns
         let itemWidth = floor((width - horizontalInsets - spacing * CGFloat(desiredColumns - 1)) / CGFloat(desiredColumns))
         return NSSize(width: max(150, itemWidth), height: max(178, itemWidth * 0.78 + 34))
+    }
+
+    @objc private func openFolderButtonClicked(_ sender: Any?) {
+        onOpenFolderRequested?()
     }
 }

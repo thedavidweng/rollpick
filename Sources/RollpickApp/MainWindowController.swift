@@ -1,5 +1,17 @@
 import AppKit
 import RollpickCore
+import UniformTypeIdentifiers
+
+enum MainWindowError: LocalizedError {
+    case noOpenFolder
+
+    var errorDescription: String? {
+        switch self {
+        case .noOpenFolder:
+            "Open a photo folder first."
+        }
+    }
+}
 
 @MainActor
 final class MainWindowController: NSWindowController, NSToolbarDelegate {
@@ -8,6 +20,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         static let filter = NSToolbarItem.Identifier("rollpick.filter")
         static let scan = NSToolbarItem.Identifier("rollpick.scan")
         static let progress = NSToolbarItem.Identifier("rollpick.progress")
+        static let rubric = NSToolbarItem.Identifier("rollpick.rubric")
         static let apply = NSToolbarItem.Identifier("rollpick.apply")
         static let apiKey = NSToolbarItem.Identifier("rollpick.apiKey")
     }
@@ -18,19 +31,27 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
     private let splitViewController = NSSplitViewController()
     private let filterControl = NSSegmentedControl()
     private let scanProgressIndicator = NSProgressIndicator()
+    private let statusBar = StatusBarView()
     private var answerCache: SQLiteAnswerCache?
+    private var answerCacheURL: URL?
     private var folderLoadTask: Task<Void, Never>?
     private var cullTask: Task<Void, Never>?
     private var activeApplySheet: ApplySheetController?
     private var activeAPIKeySheet: APIKeySheetController?
+    private var activeShortcutsHUD: KeyboardShortcutsHUDController?
     private var folderLoadGeneration = 0
     private var cullGeneration = 0
     private var isLoadingFolder = false
     private var isRunningCull = false
+    private var activeRubricName: String
+    private var launchRubricNotice: String?
+    private var lastScanProgress: CullEngine.Progress?
 
     init() {
-        let rubric = try! EmbeddedRubric.load()
-        store = CullSessionStore(rubric: rubric)
+        let rubricResolution = RubricSettingsStore.loadActive()
+        activeRubricName = rubricResolution.displayName
+        launchRubricNotice = rubricResolution.notice
+        store = CullSessionStore(rubric: rubricResolution.rubric)
         gridController = PhotoGridViewController(store: store)
         inspectorController = InspectorViewController(store: store)
 
@@ -48,6 +69,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         configureSplitView()
         configureToolbar()
         wireCallbacks()
+        updateStatusBar()
     }
 
     @available(*, unavailable)
@@ -65,7 +87,28 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         inspectorItem.holdingPriority = .defaultHigh
         splitViewController.addSplitViewItem(gridItem)
         splitViewController.addSplitViewItem(inspectorItem)
-        window?.contentViewController = splitViewController
+
+        let containerController = NSViewController()
+        let containerView = NSView(frame: NSRect(x: 0, y: 0, width: 1_160, height: 760))
+        containerController.view = containerView
+        containerController.addChild(splitViewController)
+        splitViewController.view.translatesAutoresizingMaskIntoConstraints = false
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+        containerView.addSubview(splitViewController.view)
+        containerView.addSubview(statusBar)
+
+        NSLayoutConstraint.activate([
+            splitViewController.view.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            splitViewController.view.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            splitViewController.view.topAnchor.constraint(equalTo: containerView.topAnchor),
+            splitViewController.view.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+
+            statusBar.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+            statusBar.heightAnchor.constraint(equalToConstant: 30),
+        ])
+        window?.contentViewController = containerController
     }
 
     private func configureToolbar() {
@@ -98,14 +141,31 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         store.onChange = { [weak self] in
             self?.storeDidChange()
         }
+        store.onTriageStateChange = { [weak self] in
+            self?.persistReportNow()
+        }
         gridController.onOpenFolder = { [weak self] url in
             self?.openFolder(url)
+        }
+        gridController.onOpenFolderRequested = { [weak self] in
+            self?.chooseFolder()
+        }
+        gridController.onKeyboardShortcutsRequested = { [weak self] in
+            self?.presentKeyboardShortcuts()
         }
         gridController.onSelectionChanged = { [weak self] row in
             self?.inspectorController.select(row: row)
         }
         inspectorController.onThresholdsChanged = { [weak self] hardReject, pick, review in
             self?.store.updateThresholds(hardReject: hardReject, pick: pick, review: review)
+        }
+    }
+
+    func finishLaunching() {
+        updateStatusBar()
+        if let launchRubricNotice {
+            statusBar.showNotice(launchRubricNotice)
+            self.launchRubricNotice = nil
         }
     }
 
@@ -135,8 +195,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         let generation = folderLoadGeneration
         isLoadingFolder = true
         isRunningCull = false
+        lastScanProgress = nil
+        answerCache = nil
+        answerCacheURL = nil
+        inspectorController.setAnswerCache(nil)
         showProgress(indeterminate: true)
         window?.subtitle = "Scanning folder…"
+        statusBar.setSummary("\(rootURL.lastPathComponent) · scanning folder…")
+        statusBar.setStatus(activeRubricName)
+
         folderLoadTask = Task { @MainActor [weak self] in
             guard let self else {
                 return
@@ -145,23 +212,66 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                 self.finishFolderLoad(generation: generation)
             }
             do {
-                let clusteredAssets = try await Task.detached(priority: .userInitiated) {
-                    let assets = try DirectoryScanner().scan(rootURL: rootURL)
-                    return try BurstClusterer(maxVisualDistance: nil).cluster(assets: assets).assets
+                async let scannedAssets = Task.detached(priority: .userInitiated) {
+                    try DirectoryScanner().scan(rootURL: rootURL)
                 }.value
+                async let persistedResult = Task.detached(priority: .userInitiated) { () -> (PersistedCullSession?, String?) in
+                    do {
+                        return (try SessionReportStore.load(rootURL: rootURL), nil)
+                    } catch {
+                        return (nil, error.localizedDescription)
+                    }
+                }.value
+
+                let assets = try await scannedAssets
+                let (persistedSession, reportLoadError) = await persistedResult
                 guard !Task.isCancelled else {
                     return
                 }
-                self.store.loadFolder(rootURL: rootURL, assets: clusteredAssets)
+                self.store.loadFolder(rootURL: rootURL, assets: assets)
                 self.window?.title = "Rollpick — \(rootURL.lastPathComponent)"
-                self.window?.subtitle = "\(clusteredAssets.count) photos"
+                self.window?.subtitle = "\(assets.count) photos"
+                self.restoreSessionIfPossible(
+                    persistedSession,
+                    reportLoadError: reportLoadError,
+                    assetCount: assets.count
+                )
+                self.updateStatusBar()
             } catch {
                 guard !Task.isCancelled else {
                     return
                 }
                 self.presentError(error, title: "Folder scan failed")
                 self.window?.subtitle = ""
+                self.updateStatusBar()
             }
+        }
+    }
+
+    private func restoreSessionIfPossible(
+        _ persistedSession: PersistedCullSession?,
+        reportLoadError: String?,
+        assetCount: Int
+    ) {
+        if let persistedSession {
+            let activeFingerprint = RubricFingerprint.make(for: store.rubric)
+            let rubricMatches: Bool
+            if let persistedFingerprint = persistedSession.rubricFingerprint {
+                rubricMatches = persistedFingerprint == activeFingerprint
+            } else {
+                rubricMatches = persistedSession.rubricVersion == store.rubric.version
+            }
+            guard rubricMatches else {
+                statusBar.showNotice("Saved report was made with another rubric; scan again for \(activeRubricName).")
+                return
+            }
+            if store.installRestoredReport(persistedSession) {
+                statusBar.showNotice("Restored \(store.evaluatedCount) evaluations from .rollpick/report.json · 0 API calls")
+            } else if assetCount > 0 {
+                statusBar.showNotice("Saved report does not match this folder; starting fresh.")
+            }
+        } else if reportLoadError != nil {
+            statusBar.showNotice("Saved report could not be read; starting fresh.")
         }
     }
 
@@ -202,10 +312,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         cullGeneration += 1
         let generation = cullGeneration
         isRunningCull = true
+        lastScanProgress = nil
         showProgress(indeterminate: false)
         scanProgressIndicator.doubleValue = 0
         scanProgressIndicator.maxValue = Double(max(1, store.assets.count))
         window?.subtitle = "Scanning with \(provider.title)…"
+        updateStatusBar()
 
         let assets = store.assets
         let rubric = store.rubric
@@ -233,13 +345,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                         modelOverride: modelOverride
                     ),
                     answerCache: cache,
-                    featurePrintExtractor: nil,
+                    featurePrintExtractor: VisionFeaturePrintExtractor(),
                     maximumPixelSize: 1_600
                 )
-                let report = try await engine.cull(
+                let report = try await engine.scanAndCull(
                     assets: assets,
                     rubric: rubric,
-                    thresholds: thresholds,
+                    options: CullEngineOptions(
+                        thresholds: thresholds,
+                        enableBurstClustering: true,
+                        burstClusterer: BurstClusterer()
+                    ),
                     progress: { [weak self] progress in
                         Task { @MainActor in
                             self?.scanProgressDidChange(progress, generation: generation)
@@ -250,13 +366,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
                     return
                 }
                 self.store.installAIReport(report)
+                let didPersist = self.persistReportNow()
                 self.window?.subtitle = "\(report.pickCount) picks · \(report.reviewCount) review · \(report.rejectCount) rejects"
+                if didPersist {
+                    self.statusBar.showNotice("Scan complete · report saved to .rollpick/report.json")
+                }
+                self.updateStatusBar()
             } catch {
                 if error is CancellationError {
                     return
                 }
                 self.presentError(error, title: "AI scan failed")
                 self.window?.subtitle = ""
+                self.updateStatusBar()
             }
         }
     }
@@ -288,6 +410,59 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
     }
 
+    func chooseCustomRubric() {
+        guard let window else {
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.json]
+        panel.prompt = "Load Rubric"
+        panel.message = "Choose a rubric JSON file"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else {
+                return
+            }
+            do {
+                let rubric = try RubricLoader.load(url: url)
+                RubricSettingsStore.customRubricPath = url.path
+                self.store.replaceRubric(rubric)
+                self.activeRubricName = RubricSettingsStore.displayName(
+                    fileName: url.lastPathComponent,
+                    version: rubric.version
+                )
+                self.lastScanProgress = nil
+                self.updateStatusBar()
+                self.statusBar.showNotice("Using custom rubric “\(url.lastPathComponent)”. Scan again to evaluate with it.")
+            } catch {
+                self.presentError(error, title: "Invalid rubric JSON")
+            }
+        }
+    }
+
+    func resetToDefaultRubric() {
+        guard let rubric = try? EmbeddedRubric.load() else {
+            return
+        }
+        RubricSettingsStore.customRubricPath = nil
+        store.replaceRubric(rubric)
+        activeRubricName = RubricSettingsStore.displayName(fileName: nil, version: rubric.version)
+        lastScanProgress = nil
+        updateStatusBar()
+        statusBar.showNotice("Using the default rubric.")
+    }
+
+    func presentKeyboardShortcuts() {
+        guard let window else {
+            return
+        }
+        let hud = KeyboardShortcutsHUDController()
+        activeShortcutsHUD = hud
+        hud.present(under: window)
+    }
+
     func selectFilter(index: Int) {
         gridController.selectFilter(index: index)
     }
@@ -304,6 +479,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         inspectorController.refresh()
         filterControl.selectedSegment = store.filter.rawValue
         updateWindowSubtitleCounts()
+        updateStatusBar()
     }
 
     private func updateWindowSubtitleCounts() {
@@ -315,10 +491,57 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
     }
 
+    private func updateStatusBar() {
+        if let rootURL = store.rootURL {
+            statusBar.setSummary(
+                "\(rootURL.lastPathComponent) · \(store.assets.count) photos · \(store.pickCount) picks · \(store.reviewCount) review · \(store.rejectCount) reject · \(store.burstCount) bursts"
+            )
+        } else {
+            statusBar.setSummary("No folder open")
+        }
+
+        if isLoadingFolder {
+            statusBar.setStatus("\(activeRubricName) · scanning folder…")
+        } else if isRunningCull {
+            if let lastScanProgress {
+                statusBar.setStatus(scanProgressText(lastScanProgress))
+            } else {
+                statusBar.setStatus("\(activeRubricName) · preparing scan…")
+            }
+        } else if let lastScanProgress {
+            statusBar.setStatus("\(activeRubricName) · \(scanStatsText(lastScanProgress))")
+        } else {
+            statusBar.setStatus(activeRubricName)
+        }
+    }
+
+    private func scanProgressText(_ progress: CullEngine.Progress) -> String {
+        let base = "Scanning \(progress.completed)/\(progress.total)"
+        let stem = progress.currentStem.map { " · \($0)" } ?? ""
+        return "\(base)\(stem) · \(progress.cachedHits) hits · \(progress.apiCalls) calls"
+    }
+
+    private func scanStatsText(_ progress: CullEngine.Progress) -> String {
+        let tokens = progress.totalInputTokens + progress.totalOutputTokens
+        let cost = progress.totalCost.map { String(format: "$%.4f", $0) } ?? "$—"
+        return "\(progress.cachedHits) cache hits · \(progress.apiCalls) API calls · \(formattedTokenCount(tokens)) tokens · \(cost)"
+    }
+
+    private func formattedTokenCount(_ count: Int) -> String {
+        if count < 1_000 {
+            return "\(count)"
+        }
+        if count < 1_000_000 {
+            return String(format: "%.1fk", Double(count) / 1_000)
+        }
+        return String(format: "%.2fM", Double(count) / 1_000_000)
+    }
+
     private func scanProgressDidChange(_ progress: CullEngine.Progress, generation: Int) {
         guard generation == cullGeneration, isRunningCull else {
             return
         }
+        lastScanProgress = progress
         scanProgressIndicator.isIndeterminate = false
         scanProgressIndicator.maxValue = Double(max(1, progress.total))
         scanProgressIndicator.doubleValue = Double(progress.completed)
@@ -327,6 +550,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         } else {
             window?.subtitle = "Scanning \(progress.completed)/\(progress.total)"
         }
+        updateStatusBar()
     }
 
     private func showProgress(indeterminate: Bool) {
@@ -341,6 +565,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         isLoadingFolder = false
         hideProgressIfIdle()
+        updateStatusBar()
     }
 
     private func finishCull(generation: Int) {
@@ -349,6 +574,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         }
         isRunningCull = false
         hideProgressIfIdle()
+        updateStatusBar()
     }
 
     private func hideProgressIfIdle() {
@@ -359,20 +585,35 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         scanProgressIndicator.isHidden = true
     }
 
+    @discardableResult
+    private func persistReportNow() -> Bool {
+        guard let rootURL = store.rootURL, let snapshot = store.makePersistedSession() else {
+            return false
+        }
+        do {
+            try SessionReportStore.save(snapshot, rootURL: rootURL)
+            return true
+        } catch {
+            statusBar.showNotice("Triage report could not be saved.")
+            return false
+        }
+    }
+
     private func ensureAnswerCache() throws -> SQLiteAnswerCache {
-        if let answerCache {
+        guard let rootURL = store.rootURL else {
+            throw MainWindowError.noOpenFolder
+        }
+        let cacheURL = SessionReportStore.cacheURL(for: rootURL)
+        if let answerCache, answerCacheURL == cacheURL {
             return answerCache
         }
-        let applicationSupport = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
+        try FileManager.default.createDirectory(
+            at: cacheURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
         )
-        let directory = applicationSupport.appendingPathComponent("Rollpick", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let cache = try SQLiteAnswerCache(path: directory.appendingPathComponent("answer-cache.sqlite").path)
+        let cache = try SQLiteAnswerCache(path: cacheURL.path)
         answerCache = cache
+        answerCacheURL = cacheURL
         inspectorController.setAnswerCache(cache)
         return cache
     }
@@ -404,6 +645,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         runAICull()
     }
 
+    @objc private func toolbarRubricAction(_ sender: Any?) {
+        chooseCustomRubric()
+    }
+
     @objc private func toolbarApplyAction(_ sender: Any?) {
         presentApplySheet()
     }
@@ -420,6 +665,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
             .flexibleSpace,
             ToolbarItemID.scan,
             ToolbarItemID.progress,
+            ToolbarItemID.rubric,
             ToolbarItemID.apply,
             ToolbarItemID.apiKey,
         ]
@@ -452,6 +698,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate {
         case ToolbarItemID.progress:
             item.label = "Progress"
             item.view = scanProgressIndicator
+        case ToolbarItemID.rubric:
+            item.label = "Rubric"
+            item.image = NSImage(systemSymbolName: "list.bullet.rectangle", accessibilityDescription: "Load Rubric")
+            item.toolTip = "Load Rubric JSON… (⌘⇧R)"
+            item.target = self
+            item.action = #selector(toolbarRubricAction(_:))
         case ToolbarItemID.apply:
             item.label = "Apply Metadata"
             item.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: "Apply Metadata")

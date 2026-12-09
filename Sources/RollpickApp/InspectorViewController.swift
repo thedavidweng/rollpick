@@ -199,7 +199,7 @@ final class InspectorViewController: NSViewController {
     }
 
     func refresh() {
-        countsLabel.stringValue = "\(store.evaluatedCount) evaluated · \(store.pickCount) picks · \(store.reviewCount) review · \(store.rejectCount) rejects · \(store.burstCount) burst frames"
+        countsLabel.stringValue = "\(store.evaluatedCount) evaluated · \(store.pickCount) picks · \(store.reviewCount) review · \(store.rejectCount) rejects · \(store.burstCount) bursts · \(store.burstFrameCount) burst frames"
         syncSliders()
         rebuildDetailSections()
     }
@@ -299,7 +299,7 @@ final class InspectorViewController: NSViewController {
                     continue
                 }
                 let confidence = breakdown?.gates.first(where: { $0.id == gate.id })?.confidence
-                contentStack.addArrangedSubview(scoreBar(title: gate.id, value: value, confidence: confidence))
+                contentStack.addArrangedSubview(scoreBar(title: gate.id, value: value, confidence: confidence, qualityWeight: gate.qualityWeight))
             }
         }
 
@@ -352,7 +352,7 @@ final class InspectorViewController: NSViewController {
         contentStack.addArrangedSubview(row)
     }
 
-    private func scoreBar(title: String, value: Double, confidence: Double?) -> NSView {
+    private func scoreBar(title: String, value: Double, confidence: Double?, qualityWeight: Double? = nil) -> NSView {
         let row = NSStackView()
         row.orientation = .vertical
         row.alignment = .leading
@@ -362,7 +362,7 @@ final class InspectorViewController: NSViewController {
         header.orientation = .horizontal
         header.spacing = 8
         let label = bodyLabel(title.replacingOccurrences(of: "_", with: " "))
-        let valueText = String(format: "%0.2f", value)
+        let valueText = qualityWeight == nil ? String(format: "%0.2f", value) : String(format: "P %0.2f", value)
         let confidenceText = confidence.map { String(format: " · confidence %0.2f", $0) } ?? " · confidence —"
         let number = bodyLabel(valueText + confidenceText)
         number.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
@@ -380,7 +380,7 @@ final class InspectorViewController: NSViewController {
         bar.doubleValue = min(1, max(0, value))
         bar.controlSize = .small
         bar.widthAnchor.constraint(equalToConstant: 118).isActive = true
-        bar.toolTip = "Answer value"
+        bar.toolTip = qualityWeight == nil ? "Answer value" : "Hard-gate probability"
 
         let confidenceBar = NSProgressIndicator()
         confidenceBar.isIndeterminate = false
@@ -396,6 +396,16 @@ final class InspectorViewController: NSViewController {
         bars.addArrangedSubview(confidenceBar)
         row.addArrangedSubview(header)
         row.addArrangedSubview(bars)
+
+        if let qualityWeight, qualityWeight > 0 {
+            let continuousValue = min(1, max(0, 1 - value))
+            let qualityLabel = bodyLabel(
+                String(format: "quality weight %0.2f · continuous 1−P %0.2f", qualityWeight, continuousValue)
+            )
+            qualityLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+            qualityLabel.textColor = .secondaryLabelColor
+            row.addArrangedSubview(qualityLabel)
+        }
         return row
     }
 

@@ -15,6 +15,15 @@ struct PhotoGridRow: Equatable, Sendable {
     }
 }
 
+struct ManualTriageOverride: Codable, Equatable, Sendable {
+    var verdict: CullVerdict?
+    var starRating: Int?
+
+    var isEmpty: Bool {
+        verdict == nil && starRating == nil
+    }
+}
+
 @MainActor
 final class CullSessionStore {
     enum Filter: Int, CaseIterable {
@@ -35,12 +44,7 @@ final class CullSessionStore {
         }
     }
 
-    struct ManualOverride: Equatable, Sendable {
-        var verdict: CullVerdict?
-        var starRating: Int?
-    }
-
-    let rubric: RubricConfig
+    private(set) var rubric: RubricConfig
     private let evaluator = DecisionEvaluator()
 
     private(set) var rootURL: URL?
@@ -49,7 +53,7 @@ final class CullSessionStore {
     private(set) var currentReport: CullReport?
     private(set) var thresholds: ThresholdPolicy
     private var baseEvaluationsByStem: [String: PhotoEvaluation] = [:]
-    private var overridesByStem: [String: ManualOverride] = [:]
+    private var overridesByStem: [String: ManualTriageOverride] = [:]
     private(set) var evaluationsByStem: [String: PhotoEvaluation] = [:]
 
     var filter: Filter = .all {
@@ -57,6 +61,7 @@ final class CullSessionStore {
     }
 
     var onChange: (@MainActor () -> Void)?
+    var onTriageStateChange: (@MainActor () -> Void)?
 
     init(rubric: RubricConfig) {
         self.rubric = rubric
@@ -75,7 +80,7 @@ final class CullSessionStore {
                 return nil
             case .rejects where evaluation?.verdict != .reject:
                 return nil
-            case .bursts where evaluation?.burstGroupID ?? asset.burstGroupID == nil:
+            case .bursts where (evaluation?.burstGroupID ?? asset.burstGroupID) == nil:
                 return nil
             default:
                 break
@@ -101,6 +106,10 @@ final class CullSessionStore {
     }
 
     var burstCount: Int {
+        Set(assets.compactMap(\.burstGroupID)).count
+    }
+
+    var burstFrameCount: Int {
         assets.count { $0.burstGroupID != nil }
     }
 
@@ -120,7 +129,22 @@ final class CullSessionStore {
         notify()
     }
 
+    func replaceRubric(_ newRubric: RubricConfig) {
+        guard newRubric != rubric else {
+            return
+        }
+        rubric = newRubric
+        thresholds = newRubric.thresholds
+        aiReport = nil
+        currentReport = nil
+        baseEvaluationsByStem = [:]
+        overridesByStem = [:]
+        evaluationsByStem = [:]
+        notify()
+    }
+
     func installAIReport(_ report: CullReport) {
+        synchronizeAssetBurstGroups(with: report.evaluations)
         aiReport = report
         currentReport = report
         baseEvaluationsByStem = Dictionary(
@@ -128,6 +152,45 @@ final class CullSessionStore {
             uniquingKeysWith: { first, _ in first }
         )
         rebuildEffectiveEvaluations()
+    }
+
+    @discardableResult
+    func installRestoredReport(_ persisted: PersistedCullSession) -> Bool {
+        let assetStems = Set(assets.map(\.captureStem))
+        let effectiveEvaluations = uniqueEvaluations(persisted.evaluations.filter { assetStems.contains($0.stem) })
+        guard !effectiveEvaluations.isEmpty else {
+            return false
+        }
+        let baseEvaluations = uniqueEvaluations(
+            (persisted.baseEvaluations ?? effectiveEvaluations).filter { assetStems.contains($0.stem) }
+        )
+
+        var restoredOverrides: [String: ManualTriageOverride] = [:]
+        for (stem, override) in persisted.manualOverrides ?? [:] where assetStems.contains(stem) && !override.isEmpty {
+            restoredOverrides[stem] = override
+        }
+
+        synchronizeAssetBurstGroups(with: effectiveEvaluations)
+        aiReport = CullReport(
+            model: persisted.model,
+            rubricVersion: persisted.rubricVersion,
+            generatedAt: persisted.generatedAt,
+            evaluations: baseEvaluations
+        )
+        currentReport = CullReport(
+            model: persisted.model,
+            rubricVersion: persisted.rubricVersion,
+            generatedAt: persisted.generatedAt,
+            evaluations: effectiveEvaluations
+        )
+        thresholds = persisted.thresholds ?? rubric.thresholds
+        baseEvaluationsByStem = Dictionary(
+            baseEvaluations.map { ($0.stem, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        overridesByStem = restoredOverrides
+        rebuildEffectiveEvaluations()
+        return true
     }
 
     func updateThresholds(hardReject: Double, pick: Double, review: Double) {
@@ -164,19 +227,45 @@ final class CullSessionStore {
     }
 
     func setVerdict(_ verdict: CullVerdict, for stem: String) {
-        var override = overridesByStem[stem] ?? ManualOverride()
+        var override = overridesByStem[stem] ?? ManualTriageOverride()
         override.verdict = verdict
         overridesByStem[stem] = override
         ensureBaseEvaluation(for: stem)
         rebuildEffectiveEvaluations()
+        onTriageStateChange?()
     }
 
     func setStarRating(_ rating: Int, for stem: String) {
-        var override = overridesByStem[stem] ?? ManualOverride()
+        var override = overridesByStem[stem] ?? ManualTriageOverride()
         override.starRating = min(5, max(0, rating))
         overridesByStem[stem] = override
         ensureBaseEvaluation(for: stem)
         rebuildEffectiveEvaluations()
+        onTriageStateChange?()
+    }
+
+    func makePersistedSession() -> PersistedCullSession? {
+        let stems = assets.map(\.captureStem)
+        let effectiveEvaluations = stems.compactMap { evaluationsByStem[$0] }
+        guard !effectiveEvaluations.isEmpty else {
+            return nil
+        }
+        let baseEvaluations = stems.compactMap { baseEvaluationsByStem[$0] }
+        let manualOverrides = overridesByStem.reduce(into: [String: ManualTriageOverride]()) { result, pair in
+            if evaluationsByStem[pair.key] != nil, !pair.value.isEmpty {
+                result[pair.key] = pair.value
+            }
+        }
+        return PersistedCullSession(
+            model: currentReport?.model ?? aiReport?.model ?? "manual",
+            rubricVersion: currentReport?.rubricVersion ?? aiReport?.rubricVersion ?? rubric.version,
+            generatedAt: currentReport?.generatedAt ?? aiReport?.generatedAt ?? Date(),
+            evaluations: effectiveEvaluations,
+            baseEvaluations: manualOverrides.isEmpty ? nil : baseEvaluations,
+            manualOverrides: manualOverrides.isEmpty ? nil : manualOverrides,
+            thresholds: thresholds,
+            rubricFingerprint: RubricFingerprint.make(for: rubric)
+        )
     }
 
     private func ensureBaseEvaluation(for stem: String) {
@@ -206,10 +295,18 @@ final class CullSessionStore {
             rebuilt[stem] = applying(overridesByStem[stem], to: evaluation)
         }
         evaluationsByStem = rebuilt
+        if let currentReport {
+            self.currentReport = CullReport(
+                model: currentReport.model,
+                rubricVersion: currentReport.rubricVersion,
+                generatedAt: currentReport.generatedAt,
+                evaluations: evaluatedRowsForOutput
+            )
+        }
         notify()
     }
 
-    private func applying(_ override: ManualOverride?, to evaluation: PhotoEvaluation) -> PhotoEvaluation {
+    private func applying(_ override: ManualTriageOverride?, to evaluation: PhotoEvaluation) -> PhotoEvaluation {
         guard let override else {
             return evaluation
         }
@@ -237,6 +334,39 @@ final class CullSessionStore {
             cachedQuestionCount: evaluation.cachedQuestionCount,
             evaluatedAt: evaluation.evaluatedAt
         )
+    }
+
+    private func synchronizeAssetBurstGroups(with evaluations: [PhotoEvaluation]) {
+        let burstByStem = Dictionary(
+            evaluations.compactMap { evaluation in
+                evaluation.burstGroupID.map { (evaluation.stem, $0) }
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        guard !burstByStem.isEmpty else {
+            return
+        }
+        assets = assets.map { asset in
+            guard let burstGroupID = burstByStem[asset.captureStem], asset.burstGroupID != burstGroupID else {
+                return asset
+            }
+            return LogicalAsset(
+                captureStem: asset.captureStem,
+                primaryFileURL: asset.primaryFileURL,
+                pairedRawFileURLs: asset.pairedRawFileURLs,
+                pairedJPEGFileURLs: asset.pairedJPEGFileURLs,
+                captureDate: asset.captureDate,
+                cameraModel: asset.cameraModel,
+                lensModel: asset.lensModel,
+                burstGroupID: burstGroupID,
+                fileSizeBytes: asset.fileSizeBytes
+            )
+        }
+    }
+
+    private func uniqueEvaluations(_ evaluations: [PhotoEvaluation]) -> [PhotoEvaluation] {
+        var seen: Set<String> = []
+        return evaluations.filter { seen.insert($0.stem).inserted }
     }
 
     private func notifyIfChanged(oldValue: Filter) {
