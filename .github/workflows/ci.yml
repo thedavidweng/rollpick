@@ -26,15 +26,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build (zero warnings)
-        run: swift build -Xswiftc -warnings-as-errors
+      - name: Set up mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
 
-      - name: Test (zero warnings)
-        run: swift test -Xswiftc -warnings-as-errors
-
-      - name: Check pure AppKit
-        run: |
-          if grep -R -n --fixed-strings "import SwiftUI" Sources/RollpickApp; then
-            echo "RollpickApp must remain pure AppKit" >&2
-            exit 1
-          fi
+      - name: Run repository gate
+        run: mise run gate

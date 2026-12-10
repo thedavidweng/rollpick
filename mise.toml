@@ -11,15 +11,11 @@ run = "swift build -Xswiftc -warnings-as-errors"
 run = "swift test -Xswiftc -warnings-as-errors"
 
 [tasks.hygiene]
-run = """
-if rg --fixed-strings -n "import SwiftUI" Sources/RollpickApp; then
-  echo "RollpickApp must remain pure AppKit: remove every SwiftUI import" >&2
-  exit 1
-fi
-"""
+run = "bash scripts/check-appkit.sh"
 
 [tasks.app]
 run = "./scripts/build-app.sh"
 
 [tasks.gate]
-run = "mise run build ::: test ::: hygiene"
+depends = ["hygiene"]
+run = ["mise run build", "mise run test"]
