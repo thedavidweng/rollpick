@@ -23,63 +23,22 @@ final class ProviderSetupSheetController: NSViewController {
     }
 
     override func loadView() {
-        let icon = NSImageView(image: NSApp.applicationIconImage)
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 56).isActive = true
-
-        let title = NSTextField(labelWithString: "Connect an AI Provider")
-        title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        let body = NSTextField(
-            wrappingLabelWithString: message
-                ?? "AI Cull sends a small preview of each photo to the provider you choose for scoring. Your originals stay on this Mac."
-        )
-        body.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        body.preferredMaxLayoutWidth = 380
-        let heading = NSStackView(views: [title, body])
-        heading.orientation = .vertical
-        heading.alignment = .leading
-        heading.spacing = 4
-
-        let header = NSStackView(views: [icon, heading])
-        header.alignment = .top
-        header.spacing = 14
-
         let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(cancel(_:)))
         cancelButton.keyEquivalent = "\u{1b}"
         continueButton.title = photoCount == 1 ? "Cull 1 Photo" : "Cull \(photoCount) Photos"
         continueButton.keyEquivalent = "\r"
         continueButton.target = self
         continueButton.action = #selector(continueClicked(_:))
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let buttons = NSStackView(views: [spacer, cancelButton, continueButton])
-        buttons.spacing = 12
-        cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 76).isActive = true
-        continueButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 76).isActive = true
 
-        let stack = NSStackView(views: [header, setupView, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 20
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        stack.setCustomSpacing(24, after: setupView)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let root = NSView()
-        root.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: root.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
-            root.widthAnchor.constraint(equalToConstant: 520),
-        ])
-        view = root
-
-        // Line the form's controls up with the heading text beside the icon.
-        setupView.labelColumnWidth = 56 + header.spacing - 8
+        // The form's labels sit in the icon's column so its controls line up with the text.
+        setupView.labelColumnWidth = SheetLayout.iconSize + SheetLayout.iconSpacing - 8
+        view = SheetLayout.make(
+            title: "Connect an AI Provider",
+            body: message
+                ?? "AI Cull sends a small preview of each photo to the provider you choose for scoring. Your originals stay on this Mac.",
+            form: setupView,
+            buttons: [cancelButton, continueButton]
+        )
         setupView.onChange = { [weak self] in
             self?.updateContinueButton()
         }
@@ -91,6 +50,7 @@ final class ProviderSetupSheetController: NSViewController {
         self.onFinish = onFinish
         let panel = NSPanel(contentViewController: self)
         panel.styleMask = [.titled]
+        panel.title = "Connect an AI Provider"
         self.panel = panel
         window.beginSheet(panel)
     }

@@ -6,9 +6,9 @@ final class ApplySheetController: NSViewController {
     private let store: CullSessionStore
     private let coordinator = ApplyCoordinator()
     private var panel: NSPanel?
-    private let xmpCheckbox = NSButton(checkboxWithTitle: "Write XMP sidecars (rating, pick flag, tags)", target: nil, action: nil)
-    private let finderCheckbox = NSButton(checkboxWithTitle: "Write macOS Finder tags", target: nil, action: nil)
-    private let photosCheckbox = NSButton(checkboxWithTitle: "Write Apple Photos ratings", target: nil, action: nil)
+    private let xmpCheckbox = NSButton(checkboxWithTitle: "XMP sidecars", target: nil, action: nil)
+    private let finderCheckbox = NSButton(checkboxWithTitle: "Finder tags", target: nil, action: nil)
+    private let photosCheckbox = NSButton(checkboxWithTitle: "Apple Photos ratings", target: nil, action: nil)
     private let summaryLabel = NSTextField(wrappingLabelWithString: "Preparing dry run…")
     private let progressIndicator = NSProgressIndicator()
     private let applyButton = NSButton(title: "Apply", target: nil, action: nil)
@@ -28,39 +28,43 @@ final class ApplySheetController: NSViewController {
     }
 
     override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 260))
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-
-        let title = NSTextField(labelWithString: "Apply Culling Metadata")
-        title.font = .systemFont(ofSize: 17, weight: .semibold)
-        stack.addArrangedSubview(title)
-
         xmpCheckbox.state = .on
         finderCheckbox.state = .on
         photosCheckbox.state = .off
-        xmpCheckbox.target = self
-        xmpCheckbox.action = #selector(optionsChanged(_:))
-        finderCheckbox.target = self
-        finderCheckbox.action = #selector(optionsChanged(_:))
-        photosCheckbox.target = self
-        photosCheckbox.action = #selector(optionsChanged(_:))
-        stack.addArrangedSubview(xmpCheckbox)
-        stack.addArrangedSubview(finderCheckbox)
-        stack.addArrangedSubview(photosCheckbox)
+        var options: [NSView] = []
+        for (checkbox, note) in [
+            (xmpCheckbox, "Rating, pick flag, and labels that Lightroom, Capture One, and Bridge read."),
+            (finderCheckbox, "Pick, Review, and Reject tags you can search and filter in Finder."),
+            (photosCheckbox, "Star ratings on the matching photos in your Photos library."),
+        ] {
+            checkbox.target = self
+            checkbox.action = #selector(optionsChanged(_:))
+            let noteLabel = NSTextField(wrappingLabelWithString: note)
+            noteLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            noteLabel.textColor = .secondaryLabelColor
+            noteLabel.preferredMaxLayoutWidth = 360
+            let noteRow = NSStackView(views: [noteLabel])
+            noteRow.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+            let group = NSStackView(views: [checkbox, noteRow])
+            group.orientation = .vertical
+            group.alignment = .leading
+            group.spacing = 2
+            options.append(group)
+        }
 
         progressIndicator.style = .spinning
         progressIndicator.controlSize = .small
-        progressIndicator.startAnimation(nil)
+        summaryLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        summaryLabel.preferredMaxLayoutWidth = 360
         let summaryRow = NSStackView(views: [progressIndicator, summaryLabel])
-        summaryRow.orientation = .horizontal
-        summaryRow.spacing = 8
-        stack.addArrangedSubview(summaryRow)
+        summaryRow.spacing = 6
+        summaryRow.alignment = .centerY
+        options.append(summaryRow)
+        let optionsStack = NSStackView(views: options)
+        optionsStack.orientation = .vertical
+        optionsStack.alignment = .leading
+        optionsStack.spacing = 10
+        optionsStack.setCustomSpacing(16, after: options[2])
 
         applyButton.keyEquivalent = "\r"
         applyButton.isEnabled = false
@@ -69,29 +73,20 @@ final class ApplySheetController: NSViewController {
         cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.target = self
         cancelButton.action = #selector(cancel(_:))
-        let buttonRow = NSStackView(views: [cancelButton, applyButton])
-        buttonRow.orientation = .horizontal
-        buttonRow.spacing = 8
-        stack.addArrangedSubview(buttonRow)
 
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: view.topAnchor),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor),
-        ])
+        view = SheetLayout.make(
+            title: "Write Ratings and Tags",
+            body: "Choose where Rollpick records your picks, rejects, and star ratings. Original image data never changes.",
+            content: [optionsStack],
+            buttons: [cancelButton, applyButton]
+        )
     }
 
     func present(under window: NSWindow, completion: @escaping @MainActor (_ message: String, _ failedCount: Int) -> Void) {
         onCompletion = completion
-        let panel = NSPanel(
-            contentRect: view.frame,
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        panel.title = "Apply Outputs"
-        panel.contentViewController = self
+        let panel = NSPanel(contentViewController: self)
+        panel.styleMask = [.titled]
+        panel.title = "Write Ratings and Tags"
         self.panel = panel
         window.beginSheet(panel)
         startDryRun()
@@ -102,7 +97,7 @@ final class ApplySheetController: NSViewController {
         applyButton.isEnabled = false
         progressIndicator.isHidden = false
         progressIndicator.startAnimation(nil)
-        summaryLabel.stringValue = "Preparing dry run…"
+        summaryLabel.stringValue = "Checking what will change…"
         plannedOptions = options(dryRun: true)
         let evaluations = store.evaluatedRowsForOutput
         let assets = store.assets
@@ -143,10 +138,8 @@ final class ApplySheetController: NSViewController {
         if photosCount > 0 { parts.append("\(photosCount) Photos \(photosCount == 1 ? "rating" : "ratings")") }
         if summary.skippedCount > 0 { parts.append("\(summary.skippedCount) skipped") }
         if summary.failedCount > 0 { parts.append("\(summary.failedCount) failed") }
-        let detail = parts.isEmpty ? "no changes" : parts.joined(separator: ", ")
-        return summary.dryRun
-            ? "Will write \(detail). Original image data is never changed."
-            : "Wrote \(detail)."
+        let detail = parts.isEmpty ? "no changes" : ListFormatter.localizedString(byJoining: parts)
+        return summary.dryRun ? "Rollpick will write \(detail)." : "Wrote \(detail)."
     }
 
     @objc private func optionsChanged(_ sender: Any?) {
@@ -157,7 +150,7 @@ final class ApplySheetController: NSViewController {
         applyButton.isEnabled = false
         progressIndicator.isHidden = false
         progressIndicator.startAnimation(nil)
-        summaryLabel.stringValue = "Writing metadata…"
+        summaryLabel.stringValue = "Writing…"
         let evaluations = store.evaluatedRowsForOutput
         let assets = store.assets
         let writeOptions = options(dryRun: false)

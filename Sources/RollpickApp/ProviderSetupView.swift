@@ -32,6 +32,8 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
     private let advancedDisclosure = NSButton()
     private let endpointField = NSTextField()
     private let modelField = NSTextField()
+    private var keyActionsRow: NSGridRow?
+    private var advancedRow: NSGridRow?
     private var endpointRow: NSGridRow?
     private var modelRow: NSGridRow?
     private var checkTask: Task<Void, Never>?
@@ -136,8 +138,9 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         grid.addRow(with: [label("Provider:"), providerPopup])
         grid.addRow(with: [label("API Key:"), keyField])
         grid.addRow(with: [NSGridCell.emptyContentView, statusRow])
-        grid.addRow(with: [NSGridCell.emptyContentView, keyActions])
-        grid.addRow(with: [NSGridCell.emptyContentView, advancedRow]).topPadding = 6
+        keyActionsRow = grid.addRow(with: [NSGridCell.emptyContentView, keyActions])
+        self.advancedRow = grid.addRow(with: [NSGridCell.emptyContentView, advancedRow])
+        self.advancedRow?.topPadding = 6
         endpointRow = grid.addRow(with: [label("Endpoint:"), endpointField])
         modelRow = grid.addRow(with: [label("Model:"), modelField])
         grid.column(at: 0).xPlacement = .trailing
@@ -178,7 +181,7 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         getKeyButton.image = provider.keyPageURL == nil ? nil : NSImage(systemSymbolName: "arrow.up.forward", accessibilityDescription: nil)
         getKeyButton.imagePosition = .imageTrailing
         getKeyButton.isHidden = provider.keyPageURL == nil
-        updateAdvancedRows()
+        defer { updateAdvancedRows() }
 
         if let environmentName = provider.environmentKeys.first(where: { APIKeyStore.hasEnvironmentKey(named: $0) }) {
             keyField.placeholderString = "Set by \(environmentName)"
@@ -225,10 +228,14 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
     }
 
     private func updateAdvancedRows() {
-        let expanded = advancedDisclosure.state == .on
-        // A custom endpoint has no default, so its URL is never tucked away.
-        endpointRow?.isHidden = !(expanded || provider == .systemOne)
+        // A custom endpoint has no defaults, so its URL and model are never tucked away.
+        let isCustom = provider == .systemOne
+        let expanded = advancedDisclosure.state == .on || isCustom
+        advancedRow?.isHidden = isCustom
+        endpointRow?.isHidden = !expanded
         modelRow?.isHidden = !expanded
+        endpointRow?.topPadding = isCustom ? 10 : 0
+        keyActionsRow?.isHidden = getKeyButton.isHidden && removeKeyButton.isHidden
         onChange?()
     }
 
@@ -335,6 +342,7 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
             keyFieldLength = 0
             keyField.placeholderString = "Saved in Keychain  \(PastedAPIKey(key)?.masked ?? "••••")"
             removeKeyButton.isHidden = false
+            updateAdvancedRows()
             setStatus(status.0, status.1)
             readiness = .ready
         } catch {

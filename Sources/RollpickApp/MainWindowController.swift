@@ -33,6 +33,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private lazy var statusBarHeight = statusBar.heightAnchor.constraint(equalToConstant: 30)
     private let reportQueue = DispatchQueue(label: "rollpick.report-save", qos: .utility)
     private var scanToolbarItem: NSToolbarItem?
+    /// Hidden while idle so it leaves no empty space beside the other toolbar items.
+    private var progressToolbarItem: NSToolbarItem?
     private var answerCache: SQLiteAnswerCache?
     private var answerCacheURL: URL?
     private var folderLoadTask: Task<Void, Never>?
@@ -135,7 +137,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         scanProgressIndicator.style = .bar
         scanProgressIndicator.controlSize = .small
         scanProgressIndicator.isIndeterminate = true
-        scanProgressIndicator.isHidden = true
         scanProgressIndicator.widthAnchor.constraint(equalToConstant: 110).isActive = true
 
         let toolbar = NSToolbar(identifier: NSToolbar.Identifier("rollpick.main"))
@@ -783,7 +784,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     private func showProgress(indeterminate: Bool) {
-        scanProgressIndicator.isHidden = false
+        progressToolbarItem?.isHidden = false
         scanProgressIndicator.isIndeterminate = indeterminate
         scanProgressIndicator.startAnimation(nil)
     }
@@ -813,7 +814,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return
         }
         scanProgressIndicator.stopAnimation(nil)
-        scanProgressIndicator.isHidden = true
+        progressToolbarItem?.isHidden = true
     }
 
     // MARK: - Persistence
@@ -978,8 +979,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.target = self
             item.action = #selector(toggleInspectorPaneAction(_:))
         case ToolbarItemID.progress:
-            item.label = ""
+            item.label = "Progress"
             item.view = scanProgressIndicator
+            item.isHidden = !(isLoadingFolder || isRunningCull)
+            progressToolbarItem = item
         case ToolbarItemID.apply:
             item.label = "Apply"
             item.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Apply Outputs")
