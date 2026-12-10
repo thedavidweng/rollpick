@@ -115,7 +115,7 @@ rollpick scan photos/ \
 
 System One keys resolve in this order: `--api-key`, `ROLLPICK_API_KEY`, then `OPENROUTER_API_KEY`. A key may be omitted only when the endpoint host is `127.0.0.1` or `localhost`. Use `--model <id>` with any provider to override the rubric's model ID.
 
-The macOS app's API Settings sheet stores provider, endpoint, and model choices in `UserDefaults`; API keys remain in Keychain and are never displayed after entry.
+In the macOS app, open a folder and choose **AI Cull** (`⌘R`). If no provider is connected yet, Rollpick asks for a key right there and starts the cull once it works. Paste a key as-is: Rollpick recognizes Google AI Studio (`AIza…`) and OpenRouter (`sk-or-…`) keys, strips `export NAME=`, quotes, and `Bearer`, switches to the matching provider, and checks the key with that provider before saving it. **Rollpick › Settings › AI Provider** (`⌘,`) holds the same controls, with endpoint and model overrides under **Advanced**. Provider, endpoint, and model live in `UserDefaults`; keys stay in Keychain and are never shown again after entry.
 
 ## Outputs and safety
 
@@ -139,15 +139,16 @@ Reports, scan caches, and restored app sessions live in the scanned folder's `.r
 | `Space` | Open or close Quick Look |
 | `⌘⏎` | Reveal the selected photo in Finder |
 | `⌘1`–`⌘5` | Show All, Picks, Review, Rejects, or Bursts |
+| `⌘+` / `⌘−` | Make thumbnails larger or smaller |
 | `⌘O` | Open a photo folder |
 | `⌘R` | Run or stop AI Cull |
 | `⇧⌘A` | Preview and apply XMP, Finder tags, and Photos outputs |
 | `⇧⌘R` | Use a custom rubric JSON |
-| `⌘,` | Decisions API settings |
+| `⌘,` | Settings, including the AI provider |
 | `⌥⌘I` | Show or hide the inspector |
 | `?` | Show the shortcut guide |
 
-Marking or rating a photo moves to the next one. Turn this off with **Photo › Move to Next Photo After Marking**. Every mark is saved to `.rollpick/report.json` in the background, so there is nothing to save manually.
+Marking or rating a photo moves to the next one. Turn this off with **Photo › Move to Next Photo After Marking** or in **Settings › General**. Every mark is saved to `.rollpick/report.json` in the background, so there is nothing to save manually.
 
 ## Threshold scale
 
