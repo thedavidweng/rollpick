@@ -4,8 +4,13 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindowController: MainWindowController?
     private var pendingFolderURL: URL?
+    private lazy var settingsWindowController = SettingsWindowController()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        GridPreferences.registerDefaults()
+        FolderDocumentController.install { [weak self] url in
+            self?.openExternalFolder(url)
+        }
         installMenuBar()
     }
 
@@ -77,10 +82,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         typealias Window = MainWindowController
         let menuBar = NSMenu()
 
+        let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        servicesItem.submenu = NSMenu(title: "Services")
+        NSApp.servicesMenu = servicesItem.submenu
+
         menuBar.addSubmenu("Rollpick", [
             item("About Rollpick", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
-            item("Settings…", #selector(Window.showSettingsAction(_:)), key: ","),
+            item("Settings…", #selector(AppDelegate.showSettings(_:)), key: ","),
+            .separator(),
+            servicesItem,
             .separator(),
             item("Hide Rollpick", #selector(NSApplication.hide(_:)), key: "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), key: "h", modifiers: [.command, .option]),
@@ -91,6 +102,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menuBar.addSubmenu("File", [
             item("Open Folder…", #selector(Window.openFolderAction(_:)), key: "o"),
+            openRecentItem(),
+            .separator(),
             item("Run AI Cull", #selector(Window.toggleAICullAction(_:)), key: "r"),
             .separator(),
             item("Use Rubric JSON…", #selector(Window.loadRubricAction(_:)), key: "r", modifiers: [.command, .shift]),
@@ -144,12 +157,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return menuItem
         }
         viewItems.append(.separator())
+        viewItems.append(item("Zoom In", #selector(Window.zoomInAction(_:)), key: "+"))
+        viewItems.append(item("Zoom Out", #selector(Window.zoomOutAction(_:)), key: "-"))
+        viewItems.append(.separator())
         viewItems.append(item("Hide Inspector", #selector(Window.toggleInspectorPaneAction(_:)), key: "i", modifiers: [.command, .option]))
         menuBar.addSubmenu("View", viewItems)
 
         let windowMenu = menuBar.addSubmenu("Window", [
             item("Minimize", #selector(NSWindow.miniaturize(_:)), key: "m"),
             item("Zoom", #selector(NSWindow.zoom(_:))),
+            .separator(),
+            item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
         ])
         NSApp.windowsMenu = windowMenu
 
@@ -159,6 +177,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.helpMenu = helpMenu
 
         NSApp.mainMenu = menuBar
+    }
+
+    /// AppKit fills a submenu that holds a Clear Menu item with the recent folders it tracks.
+    private func openRecentItem() -> NSMenuItem {
+        let recentMenu = NSMenu(title: "Open Recent")
+        recentMenu.addItem(item("Clear Menu", #selector(NSDocumentController.clearRecentDocuments(_:))))
+        let container = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+        container.submenu = recentMenu
+        return container
+    }
+
+    @objc func showSettings(_ sender: Any?) {
+        settingsWindowController.showWindow(nil)
     }
 
     private func item(
@@ -186,5 +217,26 @@ private extension NSMenu {
         container.submenu = submenu
         addItem(container)
         return submenu
+    }
+}
+
+/// Routes Open Recent and other document opens to the main window; folders are not NSDocuments.
+@MainActor
+final class FolderDocumentController: NSDocumentController {
+    private var openFolder: (@MainActor (URL) -> Void)?
+
+    /// The first NSDocumentController created becomes `shared`, so this must run before AppKit asks for one.
+    static func install(openFolder: @escaping @MainActor (URL) -> Void) {
+        let controller = FolderDocumentController()
+        controller.openFolder = openFolder
+    }
+
+    override func openDocument(
+        withContentsOf url: URL,
+        display displayDocument: Bool,
+        completionHandler: @escaping (NSDocument?, Bool, (any Error)?) -> Void
+    ) {
+        openFolder?(url)
+        completionHandler(nil, false, nil)
     }
 }
