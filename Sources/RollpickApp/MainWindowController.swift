@@ -664,6 +664,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         updateWindowSubtitle()
         updateScanToolbarItem()
         updateStatusBar()
+        // State can change without an event (a cull finishing), so don't wait for AppKit's next pass.
+        window?.toolbar?.validateVisibleItems()
     }
 
     private func updateFilterControl() {
@@ -680,7 +682,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         if isLoadingFolder {
             window?.subtitle = "Reading folder…"
         } else if isRunningCull {
-            window?.subtitle = lastScanProgress.map { "AI Cull \($0.completed) of \($0.total)" } ?? "Starting AI Cull…"
+            window?.subtitle = lastScanProgress.map {
+                // Every photo is scored; the engine is comparing frames within bursts.
+                $0.completed >= $0.total ? "Comparing bursts…" : "Culling \($0.completed) of \($0.total)"
+            } ?? "Starting AI Cull…"
         } else if store.rootURL != nil {
             window?.subtitle = "\(store.assets.count) photos"
         } else {
@@ -776,7 +781,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return
         }
         lastScanProgress = progress
-        scanProgressIndicator.isIndeterminate = false
+        scanProgressIndicator.isIndeterminate = progress.completed >= progress.total
         scanProgressIndicator.maxValue = Double(max(1, progress.total))
         scanProgressIndicator.doubleValue = Double(progress.completed)
         updateWindowSubtitle()
