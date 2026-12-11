@@ -7,7 +7,7 @@ struct ScanCommand: AsyncParsableCommand {
         discussion: """
             Scan <dir>, cluster bursts, evaluate photos through the configured Decisions API provider, and write a CullReport.
 
-            The embedded rubric is deterministic; user configuration files are read only when passed with --rubric.
+            The embedded rubric is deterministic; user configuration files are read only when passed with --rubric. --progress-json emits newline-delimited progress events on stderr at most twice per second plus a final event, independent of --json and TTY detection.
 
             Provider, endpoint, model, and Keychain keys are shared with the macOS app and can be managed with rollpick provider. Command-line flags take precedence over environment variables, which take precedence over saved settings and Keychain keys.
 
@@ -64,6 +64,9 @@ struct ScanCommand: AsyncParsableCommand {
 
     @Flag(name: .customLong("json"), help: "Print a compact machine-readable summary")
     var json = false
+
+    @Flag(name: .customLong("progress-json"), help: "Emit NDJSON scan progress events on stderr")
+    var progressJson = false
 
     mutating func validate() throws {
         try validateIntegerAtLeast(maximumPixelSize, option: "max-px", minimum: 1)

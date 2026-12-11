@@ -1,4 +1,6 @@
 import ArgumentParser
+import Foundation
+import RollpickCore
 import Testing
 
 @testable import RollpickCLIKit
@@ -20,6 +22,7 @@ struct CLIParsingTests {
             "--model", "test-model",
             "--api-key", "test-key",
             "--json",
+            "--progress-json",
         ])
 
         let command = try #require(parsed as? ScanCommand)
@@ -37,6 +40,7 @@ struct CLIParsingTests {
         #expect(command.model == "test-model")
         #expect(command.apiKey == "test-key")
         #expect(command.json)
+        #expect(command.progressJson)
     }
 
     @Test func scanDefaultsMatchTheDocumentedValues() throws {
@@ -50,6 +54,33 @@ struct CLIParsingTests {
         #expect(command.networkConcurrency == 16)
         #expect(command.provider == nil)
         #expect(command.json == false)
+        #expect(command.progressJson == false)
+    }
+
+    @Test func scanProgressEventParsesDocumentedShape() throws {
+        let event = ScanProgressEvent(
+            engineProgress: CullEngine.Progress(
+                completed: 2,
+                total: 5,
+                cachedHits: 7,
+                apiCalls: 1,
+                totalInputTokens: 10,
+                currentStem: nil
+            )
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+
+        let data = try encoder.encode(event)
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let progress = try #require(object["progress"] as? [String: Any])
+
+        #expect(progress["completed"] as? Int == 2)
+        #expect(progress["total"] as? Int == 5)
+        #expect(progress["cacheHits"] as? Int == 7)
+        #expect(progress["apiCalls"] as? Int == 1)
+        #expect(progress["phase"] == nil)
+        #expect(try JSONDecoder().decode(ScanProgressEvent.self, from: data) == event)
     }
 
     @Test func nestedRubricAndCompletionCommandsParse() throws {

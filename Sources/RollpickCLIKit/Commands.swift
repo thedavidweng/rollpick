@@ -117,23 +117,49 @@ private struct RubricValidationOutput: Codable {
     let cacheableQuestionCount: Int
 }
 
+struct ScanProgressEvent: Codable, Equatable {
+    struct Progress: Codable, Equatable {
+        let completed: Int
+        let total: Int
+        let cacheHits: Int
+        let apiCalls: Int
+    }
+
+    let progress: Progress
+
+    init(engineProgress: CullEngine.Progress) {
+        progress = Progress(
+            completed: engineProgress.completed,
+            total: engineProgress.total,
+            cacheHits: engineProgress.cachedHits,
+            apiCalls: engineProgress.apiCalls
+        )
+    }
+}
+
 private final class ScanProgressReporter: @unchecked Sendable {
     private let lock = NSLock()
     private let isEnabled: Bool
+    private let emitsJSON: Bool
+    private let total: Int
     private var latestProgress: CullEngine.Progress?
     private var lastRenderTime: TimeInterval?
+    private var lastJSONRenderTime: TimeInterval?
     private var didRender = false
+    private var didFinish = false
 
-    init(isEnabled: Bool) {
+    init(isEnabled: Bool, emitsJSON: Bool, total: Int) {
         self.isEnabled = isEnabled
+        self.emitsJSON = emitsJSON
+        self.total = total
     }
 
     func record(_ progress: CullEngine.Progress) {
         lock.lock()
         latestProgress = progress
+        let now = Date().timeIntervalSince1970
         var renderedLine: String?
         if isEnabled {
-            let now = Date().timeIntervalSince1970
             let shouldRender = lastRenderTime.map { now - $0 >= 0.1 } ?? true
             if shouldRender {
                 lastRenderTime = now
@@ -141,9 +167,20 @@ private final class ScanProgressReporter: @unchecked Sendable {
                 renderedLine = "\r" + line(for: progress) + "\u{1B}[0K"
             }
         }
+        var renderedJSONLine: String?
+        if emitsJSON {
+            let shouldRenderJSON = lastJSONRenderTime.map { now - $0 >= 0.5 } ?? true
+            if shouldRenderJSON {
+                lastJSONRenderTime = now
+                renderedJSONLine = Self.jsonLine(for: progress)
+            }
+        }
         lock.unlock()
         if let renderedLine {
             write(renderedLine)
+        }
+        if let renderedJSONLine {
+            write(renderedJSONLine + "\n")
         }
     }
 
@@ -153,13 +190,26 @@ private final class ScanProgressReporter: @unchecked Sendable {
         return latestProgress
     }
 
-    func finish() {
+    func finish(finalJSON: Bool = false) {
         lock.lock()
         let shouldClear = isEnabled && didRender
+        let finalProgress = latestProgress ?? CullEngine.Progress(
+            completed: total,
+            total: total,
+            cachedHits: 0,
+            apiCalls: 0,
+            totalInputTokens: 0,
+            currentStem: nil
+        )
+        let finalJSONLine = finalJSON && emitsJSON && !didFinish ? Self.jsonLine(for: finalProgress) : nil
+        didFinish = true
         didRender = false
         lock.unlock()
         if shouldClear {
             write("\r\u{1B}[2K")
+        }
+        if let finalJSONLine {
+            write(finalJSONLine + "\n")
         }
     }
 
@@ -185,6 +235,13 @@ private final class ScanProgressReporter: @unchecked Sendable {
         }
         groups.insert(String(remaining), at: 0)
         return sign + groups.joined(separator: ",")
+    }
+
+    private static func jsonLine(for progress: CullEngine.Progress) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try! encoder.encode(ScanProgressEvent(engineProgress: progress))
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func write(_ string: String) {
@@ -242,7 +299,9 @@ enum CLICommands {
             enablesBurstChampionPass: burstEnabled
         )
         let progressReporter = ScanProgressReporter(
-            isEnabled: !command.json && isatty(STDERR_FILENO) != 0
+            isEnabled: !command.json && isatty(STDERR_FILENO) != 0,
+            emitsJSON: command.progressJson,
+            total: assets.count
         )
         defer {
             progressReporter.finish()
@@ -257,7 +316,7 @@ enum CLICommands {
         ) { progress in
             progressReporter.record(progress)
         }
-        progressReporter.finish()
+        progressReporter.finish(finalJSON: true)
         let burstCount = Set(report.evaluations.compactMap(\.burstGroupID)).count
         try CLIFormat.writeJSON(report, to: reportURL)
 

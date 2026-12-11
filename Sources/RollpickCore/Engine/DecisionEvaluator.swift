@@ -13,6 +13,7 @@ public struct DecisionEvaluator: Sendable {
         rubric: RubricConfig,
         thresholds: ThresholdPolicy? = nil,
         isBurstChampion: Bool = false,
+        hasResolvedBurstChampion: Bool = false,
         tokenUsage: DecisionUsage? = nil,
         cachedQuestionCount: Int = 0
     ) -> PhotoEvaluation {
@@ -59,6 +60,7 @@ public struct DecisionEvaluator: Sendable {
             rubric: rubric,
             policy: policy,
             isBurstChampion: isBurstChampion,
+            capsBurstNonChampion: asset.burstGroupID != nil && !isBurstChampion && hasResolvedBurstChampion,
             missingRequiredAnswer: missingRequiredAnswer
         )
 
@@ -82,11 +84,18 @@ public struct DecisionEvaluator: Sendable {
     }
 
     public func reevaluate(report: CullReport, rubric: RubricConfig, thresholds: ThresholdPolicy) -> CullReport {
+        let resolvedBurstGroupIDs = Set(report.evaluations.compactMap { evaluation in
+            evaluation.isBurstChampion ? evaluation.burstGroupID : nil
+        })
         let evaluations = report.evaluations.map { evaluation in
+            if evaluation.rejectReasons.contains("manual") {
+                return evaluation
+            }
             var gateConfidences: [String: Double] = [:]
             for gateID in evaluation.gateResults.keys {
                 gateConfidences[gateID] = evaluation.rejectReasons.contains(gateID) ? 1.0 : 0
             }
+            let hasResolvedBurstChampion = evaluation.burstGroupID.map { resolvedBurstGroupIDs.contains($0) } ?? false
             let outcome = makeOutcome(
                 gateResults: evaluation.gateResults,
                 gateConfidences: gateConfidences,
@@ -94,6 +103,7 @@ public struct DecisionEvaluator: Sendable {
                 rubric: rubric,
                 policy: thresholds,
                 isBurstChampion: evaluation.isBurstChampion,
+                capsBurstNonChampion: !evaluation.isBurstChampion && hasResolvedBurstChampion,
                 missingRequiredAnswer: false
             )
             return PhotoEvaluation(
@@ -129,6 +139,7 @@ public struct DecisionEvaluator: Sendable {
         rubric: RubricConfig,
         policy: ThresholdPolicy,
         isBurstChampion: Bool,
+        capsBurstNonChampion: Bool,
         missingRequiredAnswer: Bool
     ) -> (verdict: CullVerdict, starRating: Int, colorLabel: MetadataColorLabel, rejectReasons: [String]) {
         var rejectReasons: [String] = []
@@ -159,14 +170,17 @@ public struct DecisionEvaluator: Sendable {
         } else if hasUncertainHardGate || missingRequiredAnswer {
             verdict = .review
         } else if comparisonScore >= pickThreshold {
-            verdict = .pick
+            verdict = capsBurstNonChampion ? .review : .pick
         } else if comparisonScore >= reviewThreshold {
             verdict = .review
         } else {
             verdict = .reject
         }
+        if verdict == .reject, comparisonScore < reviewThreshold {
+            rejectReasons.append("low_score")
+        }
 
-        let starRating: Int
+        var starRating: Int
         if verdict == .reject {
             starRating = 0
         } else {
@@ -184,6 +198,9 @@ public struct DecisionEvaluator: Sendable {
             } else {
                 starRating = 0
             }
+        }
+        if capsBurstNonChampion {
+            starRating = min(starRating, 4)
         }
 
         let colorLabel: MetadataColorLabel

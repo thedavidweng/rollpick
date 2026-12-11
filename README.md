@@ -7,7 +7,7 @@ Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large
 - **Native and fast**: Swift 6, SwiftPM, pure AppKit UI, ImageIO/Vision/local SQLite; Apple's swift-argument-parser is the only package dependency and is used by the CLI.
 - **Low intrusiveness**: originals stay in place. Rollpick writes conservative XMP sidecar merges, Finder tags, and macOS 27 PhotoKit ratings where supported.
 - **Calibrated decisions**: hard gates catch closed eyes, unintended blur, edge distractions, severe exposure failure, and accidental frames; ordered 0–4 rubric answers are weighted into normalized 0.0–1.0 scores.
-- **Burst-aware**: visually similar frames are grouped before culling, and 2–6 surviving burst frames are compared directly so only the strongest champion is picked.
+- **Burst-aware**: visually similar frames are grouped before culling, and 2–6 surviving burst frames are compared directly so only the champion can be a pick; non-champions in a resolved burst are capped at review and 4 stars (never 5), while unresolved bursts stay uncapped.
 - **Auditable cache**: every answer is keyed by a deterministic canonical question hash, so rubric edits invalidate only the questions that changed.
 
 ## Quickstart: Rollpick.app
@@ -144,6 +144,12 @@ The error `code` is one of `usage`, `runtime`, `missing_api_key`, `invalid_api_k
 | 3 | payment required by the Decisions API |
 | 4 | missing or invalid API key |
 | 5 | apply completed with errors or failed writes |
+
+`rollpick scan --progress-json` emits newline-delimited progress events on stderr, at most twice per second plus a final event. The stream is independent of `--json` and TTY detection. Each line has this shape:
+
+```json
+{"progress":{"completed":2,"total":5,"cacheHits":7,"apiCalls":1}}
+```
 
 `provider status --json` is the stable way to inspect the effective shared provider configuration. With a synthetic Google key in the environment it prints output like:
 
