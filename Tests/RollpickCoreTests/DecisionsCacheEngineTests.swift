@@ -491,6 +491,116 @@ struct DecisionsCacheEngineTests {
         #expect(evaluation.starRating == 3)
     }
 
+    @Test func evaluatorCapsOnlyNonChampionsInResolvedBursts() throws {
+        let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
+        let rubric = makeTestRubric()
+        let highAnswers: [String: DecisionAnswer] = [
+            "test_gate": .noul(noul: 0.1, confidence: 0.95),
+            "composition": .score(
+                score: 4,
+                probabilities: ["4": 1],
+                legend: ["4": "exceptional"],
+                confidence: 0.95
+            ),
+        ]
+
+        func evaluate(
+            stem: String,
+            burstGroupID: String?,
+            isChampion: Bool = false,
+            hasResolvedChampion: Bool = false,
+            answers: [String: DecisionAnswer]? = nil
+        ) -> PhotoEvaluation {
+            evaluator.evaluate(
+                asset: makeAsset(stem: stem, burstGroupID: burstGroupID),
+                answers: answers ?? highAnswers,
+                rubric: rubric,
+                isBurstChampion: isChampion,
+                hasResolvedBurstChampion: hasResolvedChampion
+            )
+        }
+
+        let champion = evaluate(stem: "champion", burstGroupID: "burst-1", isChampion: true, hasResolvedChampion: true)
+        let nonChampion = evaluate(stem: "non-champion", burstGroupID: "burst-1", hasResolvedChampion: true)
+        let unresolved = evaluate(stem: "unresolved", burstGroupID: "burst-2")
+        let ungrouped = evaluate(stem: "ungrouped", burstGroupID: nil, hasResolvedChampion: true)
+
+        #expect(champion.verdict == .pick)
+        #expect(champion.starRating == 5)
+        #expect(nonChampion.verdict == .review)
+        #expect(nonChampion.starRating == 4)
+        #expect(unresolved.verdict == .pick)
+        #expect(unresolved.starRating == 5)
+        #expect(ungrouped.verdict == .pick)
+
+        var gatedAnswers = highAnswers
+        gatedAnswers["test_gate"] = .noul(noul: 0.9, confidence: 0.95)
+        let gatedNonChampion = evaluate(
+            stem: "gated-non-champion",
+            burstGroupID: "burst-1",
+            hasResolvedChampion: true,
+            answers: gatedAnswers
+        )
+        #expect(gatedNonChampion.verdict == .reject)
+        #expect(gatedNonChampion.starRating == 0)
+
+        var lowAnswers = highAnswers
+        lowAnswers["composition"] = .score(
+            score: 1,
+            probabilities: ["1": 1],
+            legend: ["1": "weak"],
+            confidence: 0.95
+        )
+        let lowNonChampion = evaluate(
+            stem: "low-non-champion",
+            burstGroupID: "burst-1",
+            hasResolvedChampion: true,
+            answers: lowAnswers
+        )
+        #expect(lowNonChampion.verdict == .reject)
+        #expect(lowNonChampion.starRating == 0)
+    }
+
+    @Test func reevaluationCapsOnlyNonChampionsInResolvedBursts() throws {
+        let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
+        let rubric = makeTestRubric()
+        let report = CullReport(
+            model: rubric.model,
+            rubricVersion: rubric.version,
+            generatedAt: Date(timeIntervalSince1970: 0),
+            evaluations: [
+                makeEvaluation(
+                    id: "champion",
+                    stem: "champion",
+                    verdict: .pick,
+                    weightedScore: 0.95,
+                    isBurstChampion: true,
+                    burstGroupID: "burst-1"
+                ),
+                makeEvaluation(
+                    id: "non-champion",
+                    stem: "non-champion",
+                    verdict: .pick,
+                    weightedScore: 0.95,
+                    burstGroupID: "burst-1"
+                ),
+                makeEvaluation(
+                    id: "unresolved",
+                    stem: "unresolved",
+                    verdict: .pick,
+                    weightedScore: 0.95,
+                    burstGroupID: "burst-2"
+                ),
+                makeEvaluation(id: "ungrouped", stem: "ungrouped", verdict: .pick, weightedScore: 0.95),
+            ]
+        )
+
+        let reevaluated = evaluator.reevaluate(report: report, rubric: rubric, thresholds: rubric.thresholds)
+
+        #expect(reevaluated.evaluations.map(\.verdict) == [.pick, .review, .pick, .pick])
+        #expect(reevaluated.evaluations.map(\.starRating) == [5, 4, 5, 5])
+    }
+
     @Test func evaluatorBlendsNoulQualityWeightIntoWeightedScoreAndHardRejectWins() throws {
         let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
         let rubric = makeTestRubric(hardGateQualityWeight: 0.5, compositionWeight: 1.5)
@@ -650,7 +760,7 @@ struct DecisionsCacheEngineTests {
 
     @Test func cullEngineBurstChampionPassCrownsWinningFrame() async throws {
         let transport = MockHTTPTransport { request in
-            try makeAutomaticDecisionResponse(for: request, selectedChoice: "B")
+            try makeAutomaticDecisionResponse(for: request, selectedChoice: "B", aestheticScore: 4)
         }
         let client = DecisionsAPIClient(
             apiKey: "test-api-key",
@@ -675,8 +785,15 @@ struct DecisionsCacheEngineTests {
         let report = try await engine.cull(assets: assets, rubric: makeTestRubric())
 
         #expect(report.evaluations.count == 2)
-        #expect(report.evaluations.first { $0.stem == "frame-a" }?.isBurstChampion == false)
-        #expect(report.evaluations.first { $0.stem == "frame-b" }?.isBurstChampion == true)
+        let nonChampion = try #require(report.evaluations.first { $0.stem == "frame-a" })
+        let champion = try #require(report.evaluations.first { $0.stem == "frame-b" })
+        #expect(nonChampion.isBurstChampion == false)
+        #expect(nonChampion.verdict == .review)
+        #expect(nonChampion.starRating == 4)
+        #expect(champion.isBurstChampion)
+        #expect(champion.verdict == .pick)
+        #expect(champion.starRating == 5)
+        #expect(report.evaluations.filter { $0.verdict == .pick }.count == 1)
         #expect(await transport.callCount() == 3)
 
         let burstRequestRecord = try #require(await transport.requests().last)
@@ -685,6 +802,36 @@ struct DecisionsCacheEngineTests {
         #expect(burstRequest.input.count == 4)
         #expect(burstRequest.input[0] == .text("Photo A"))
         #expect(burstRequest.input[2] == .text("Photo B"))
+    }
+
+    @Test func cullEngineLeavesUnresolvedBurstVerdictsUncapped() async throws {
+        let transport = MockHTTPTransport { request in
+            try makeAutomaticDecisionResponse(for: request, selectedChoice: "tie", aestheticScore: 4)
+        }
+        let client = DecisionsAPIClient(
+            apiKey: "test-api-key",
+            baseURL: try #require(URL(string: "https://unit.test")),
+            transport: transport,
+            maxRetries: 0,
+            baseRetryDelay: 0
+        )
+        let engine = CullEngine(
+            renditionExtractor: StaticRenditionExtractor(),
+            decisionsClient: client,
+            answerCache: try SQLiteAnswerCache(path: ":memory:"),
+            maxDecodeConcurrency: 2,
+            maxNetworkConcurrency: 2
+        )
+        let assets = [
+            makeAsset(stem: "tie-frame-a", burstGroupID: "burst-1"),
+            makeAsset(stem: "tie-frame-b", burstGroupID: "burst-1"),
+        ]
+
+        let report = try await engine.cull(assets: assets, rubric: makeTestRubric())
+
+        #expect(report.evaluations.allSatisfy { !$0.isBurstChampion })
+        #expect(report.evaluations.map(\.verdict) == [.pick, .pick])
+        #expect(report.evaluations.map(\.starRating) == [5, 5])
     }
 
     @Test func scanAndCullBurstClusteringDecodesEachAssetOnce() async throws {
@@ -811,7 +958,14 @@ struct DecisionsCacheEngineTests {
         )
     }
 
-    private func makeEvaluation(id: String, stem: String, verdict: CullVerdict, weightedScore: Double) -> PhotoEvaluation {
+    private func makeEvaluation(
+        id: String,
+        stem: String,
+        verdict: CullVerdict,
+        weightedScore: Double,
+        isBurstChampion: Bool = false,
+        burstGroupID: String? = nil
+    ) -> PhotoEvaluation {
         PhotoEvaluation(
             assetID: id,
             stem: stem,
@@ -822,7 +976,8 @@ struct DecisionsCacheEngineTests {
             scoreResults: [:],
             weightedScore: weightedScore,
             minConfidence: 0.55,
-            isBurstChampion: false,
+            isBurstChampion: isBurstChampion,
+            burstGroupID: burstGroupID,
             evaluatedAt: Date(timeIntervalSince1970: 0)
         )
     }
@@ -1032,7 +1187,8 @@ private func makeAutomaticSystemOneDecisionResponse(
 
 private func makeAutomaticDecisionResponse(
     for request: URLRequest,
-    selectedChoice: String
+    selectedChoice: String,
+    aestheticScore: Double = 3.5
 ) throws -> (Data, HTTPURLResponse) {
     let decisionRequest = try JSONDecoder().decode(CreateDecisionRequest.self, from: request.httpBody ?? Data())
     var answers: [String: DecisionAnswer] = [:]
@@ -1042,7 +1198,7 @@ private func makeAutomaticDecisionResponse(
             answers[questionID] = .noul(noul: 0.1, confidence: 0.95)
         case .score:
             answers[questionID] = .score(
-                score: 3.5,
+                score: aestheticScore,
                 probabilities: ["3": 1],
                 legend: ["3": "strong"],
                 confidence: 0.95
