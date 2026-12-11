@@ -4,7 +4,7 @@ Native macOS photo-culling package: Swift 6, AppKit-only UI, SwiftPM, zero third
 
 ## Targets
 
-- `RollpickCore`: shared domain contracts, Decisions API wire types, rubric loading, cache/output boundaries. Uses system frameworks only (`Foundation`, `ImageIO`, `Vision`, `CoreGraphics`, `UniformTypeIdentifiers`, `Photos`, `CryptoKit`) and links system `sqlite3`.
+- `RollpickCore`: shared domain contracts, Decisions API wire types, rubric loading, cache/output boundaries. Uses system frameworks only (`Foundation`, `ImageIO`, `Vision`, `CoreGraphics`, `UniformTypeIdentifiers`, `Photos`, `CryptoKit`, `Security`) and links system `sqlite3`.
 - `RollpickCLI`: headless `rollpick` executable.
 - `RollpickApp`: pure AppKit executable. Never import SwiftUI in `Sources/RollpickApp`; `mise run hygiene` enforces this invariant.
 - `RollpickCoreTests`: Swift Testing contract tests.
