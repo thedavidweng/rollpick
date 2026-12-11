@@ -301,10 +301,13 @@ final class InspectorViewController: NSViewController {
         detailStack.addArrangedSubview(scoreBar(title: "Overall", value: evaluation.weightedScore, confidence: nil))
         let flagged = evaluation.rejectReasons.filter { $0 != "manual" }
         if !flagged.isEmpty {
-            let reasons = flagged.map(humanized).joined(separator: ", ")
+            let reasons = flagged.map(PhotoEvaluation.displayName(forReason:)).joined(separator: ", ")
             let label = secondaryLabel("Flagged: \(reasons)")
             label.textColor = .systemRed
             detailStack.addArrangedSubview(label)
+        }
+        if let burst = row.burstBadge, !evaluation.isBurstChampion, store.burstHasChampion(row) {
+            detailStack.addArrangedSubview(secondaryLabel("AI Cull preferred another frame of \(burst). Press B to keep this one instead."))
         }
 
         let answerCount = evaluation.gateResults.count + evaluation.scoreResults.count
@@ -323,7 +326,8 @@ final class InspectorViewController: NSViewController {
                 continue
             }
             let confidence = breakdown?.gates.first(where: { $0.id == gate.id })?.confidence
-            detailStack.addArrangedSubview(scoreBar(title: gate.id, value: value, confidence: confidence, isGate: true))
+            let threshold = DecisionEvaluator.effectiveThreshold(for: gate, rubric: store.rubric, policy: store.thresholds)
+            detailStack.addArrangedSubview(scoreBar(title: gate.id, value: value, confidence: confidence, gateThreshold: threshold))
         }
         detailStack.addArrangedSubview(subsectionTitle("Aesthetic scores"))
         for score in store.rubric.aestheticScores {
@@ -444,10 +448,12 @@ final class InspectorViewController: NSViewController {
         thresholdBody.addArrangedSubview(row)
     }
 
-    private func scoreBar(title: String, value: Double, confidence: Double?, isGate: Bool = false) -> NSView {
+    /// Gates read as a chance of a problem (`56%`) and turn red at the reject threshold; scores read out of 100.
+    private func scoreBar(title: String, value: Double, confidence: Double?, gateThreshold: Double? = nil) -> NSView {
         let label = secondaryLabel(humanized(title))
         label.textColor = .labelColor
-        let valueText = String(format: isGate ? "%.0f%%" : "%.2f", isGate ? value * 100 : value)
+        let clamped = min(1, max(0, value))
+        let valueText = gateThreshold == nil ? "\(Int((clamped * 100).rounded()))" : "\(Int((clamped * 100).rounded()))%"
         let number = secondaryLabel(valueText)
         number.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         number.alignment = .right
@@ -457,13 +463,16 @@ final class InspectorViewController: NSViewController {
         header.orientation = .horizontal
         header.spacing = 6
 
-        let bar = NSProgressIndicator()
-        bar.isIndeterminate = false
-        bar.minValue = 0
-        bar.maxValue = 1
-        bar.doubleValue = min(1, max(0, value))
-        bar.controlSize = .small
-        bar.toolTip = confidence.map { String(format: "Model confidence %.0f%%", $0 * 100) }
+        let bar = ScoreBarView(value: clamped, threshold: gateThreshold)
+        if let gateThreshold, clamped >= gateThreshold {
+            label.textColor = .systemRed
+            number.textColor = .systemRed
+        }
+        var tooltip = gateThreshold.map { "Rejects at \(Int(($0 * 100).rounded()))%" } ?? "Out of 100"
+        if let confidence {
+            tooltip += String(format: " · model confidence %.0f%%", confidence * 100)
+        }
+        bar.toolTip = tooltip
         let row = NSStackView(views: [header, bar])
         row.orientation = .vertical
         row.alignment = .leading
@@ -636,5 +645,47 @@ extension CullVerdict {
         case .review: "U"
         case .reject: "X"
         }
+    }
+}
+
+/// Thin score track. Gate bars mark their reject threshold and turn red once the answer reaches it.
+@MainActor
+final class ScoreBarView: NSView {
+    private let value: Double
+    private let threshold: Double?
+
+    init(value: Double, threshold: Double?) {
+        self.value = value
+        self.threshold = threshold
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 6).isActive = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = bounds.insetBy(dx: 0, dy: 1)
+        let radius = track.height / 2
+        NSColor.quaternaryLabelColor.setFill()
+        NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).fill()
+
+        let flagged = threshold.map { value >= $0 } ?? false
+        let fill: NSColor = threshold == nil ? .controlAccentColor : (flagged ? .systemRed : .secondaryLabelColor)
+        fill.setFill()
+        var filled = track
+        filled.size.width = max(track.height, track.width * value)
+        NSBezierPath(roundedRect: filled, xRadius: radius, yRadius: radius).fill()
+
+        guard let threshold else {
+            return
+        }
+        NSColor.labelColor.setFill()
+        let x = (track.minX + track.width * threshold).rounded() - 0.5
+        NSRect(x: x, y: bounds.minY, width: 1, height: bounds.height).fill()
     }
 }

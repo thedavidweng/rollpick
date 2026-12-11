@@ -458,6 +458,7 @@ public struct CullEngine: Sendable {
                         rubric: rubric,
                         thresholds: thresholds,
                         isBurstChampion: isChampion,
+                        hasResolvedBurstChampion: true,
                         tokenUsage: member.evaluation.tokenUsage,
                         cachedQuestionCount: member.evaluation.cachedQuestionCount
                     )

@@ -1,16 +1,19 @@
 # Rollpick
 
-Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large shoots. It pairs local asset indexing with Gemini Decisions-compatible providers to rank frames, reject technical failures, and choose burst champions without moving or rewriting your originals.
+Rollpick culls a shoot for you. Point it at a folder of RAW or JPEG files and it sorts every frame into Pick, Review, or Reject, rates it, and keeps only the best frame of each burst. You make the final calls with single keystrokes. Your originals are never moved or rewritten.
 
-## Principles
+![Rollpick showing a culled folder: a grid of photos with pick badges and star ratings, and an inspector with the selected photo's camera details and AI score](docs/screenshots/grid.jpg)
 
-- **Native and fast**: Swift 6, SwiftPM, pure AppKit UI, ImageIO/Vision/local SQLite; Apple's swift-argument-parser is the only package dependency and is used by the CLI.
-- **Low intrusiveness**: originals stay in place. Rollpick writes conservative XMP sidecar merges, Finder tags, and macOS 27 PhotoKit ratings where supported.
-- **Calibrated decisions**: hard gates catch closed eyes, unintended blur, edge distractions, severe exposure failure, and accidental frames; ordered 0–4 rubric answers are weighted into normalized 0.0–1.0 scores.
-- **Burst-aware**: visually similar frames are grouped before culling, and 2–6 surviving burst frames are compared directly so only the strongest champion is picked.
-- **Auditable cache**: every answer is keyed by a deterministic canonical question hash, so rubric edits invalidate only the questions that changed.
+## Highlights
 
-## Quickstart: Rollpick.app
+- **A native Mac app.** Pure AppKit, Swift 6, ImageIO, and Vision. Thumbnails come from embedded RAW previews, so a large shoot is browsable right away and stays responsive while it culls.
+- **Decisions you can check.** Hard gates catch closed eyes, unintended blur, edge distractions, severe exposure failures, and accidental frames. Every verdict shows the scores and reasons behind it, and the reject thresholds are drawn right on the score bars.
+- **Burst-aware.** Similar frames are grouped, and 2–6 surviving frames are compared head to head, so only the strongest frame of a burst becomes a pick. The others drop to Review with at most 4 stars.
+- **Nothing changes until you say so.** Marks are saved to `.rollpick/report.json` inside the folder. XMP sidecars, Finder tags, and Apple Photos ratings are written only when you apply them, and a preview comes first.
+- **A full command-line twin.** The `rollpick` CLI reads and writes the same session file as the app, with JSON output, stable exit codes, and progress events for scripts and AI agents.
+- **Cheap to rerun.** Every model answer is cached by a hash of its question, so editing the rubric re-asks only the questions that changed.
+
+## Install
 
 Download `Rollpick-v0.1.0-macos-arm64.zip` from the GitHub release, unzip it, and open `Rollpick.app`. The release is ad-hoc signed rather than notarized; if Gatekeeper warns, control-click the app and choose **Open**.
 
@@ -32,6 +35,41 @@ The bundle embeds the headless CLI at:
 ```sh
 dist/Rollpick.app/Contents/MacOS/rollpick
 ```
+
+## Using the app
+
+1. Choose **File › Open Folder** (`⌘O`) and pick a folder of photos. Thumbnails appear right away; RAW files use their embedded previews.
+2. Click **AI Cull** (`⌘R`). The first time, Rollpick asks for a Google AI Studio or OpenRouter key and checks it before saving it to Keychain.
+3. Work through **Review** (`⌘3`). Press `Space` to see a photo large, then `P`, `U`, or `X` to keep, hold, or reject it. Rollpick moves on to the next photo after each mark.
+4. Choose **Apply** (`⇧⌘A`) to preview, then write XMP sidecars, Finder tags, or Apple Photos ratings.
+
+![The photo viewer showing a mountain photo large, with a caption bar reading 13, 1 of 23, Pick, and three stars](docs/screenshots/viewer.jpg)
+
+The inspector shows why each photo landed where it did: the overall score out of 100, each answer behind it, and how close each hard gate came to its reject threshold. When AI Cull preferred another frame of a burst, the inspector says so, and `B` keeps the current frame instead.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `P` / `U` / `X` | Mark the selected photo as Pick, Review, or Reject |
+| `1`–`5` / `0` | Set or clear the star rating |
+| `B` | Keep the selected frame and reject the rest of its burst |
+| `⌘Z` / `⇧⌘Z` | Undo or redo marks, ratings, threshold changes, and rubric switches |
+| Arrow keys, `Home`, `End` | Move through the photo grid |
+| `Space` or double-click | View the selected photo large in the window; `Esc` returns to the grid |
+| `⌘Y` | Open Quick Look |
+| `⌘⏎` | Reveal the selected photo in Finder |
+| `⌘1`–`⌘5` | Show All, Picks, Review, Rejects, or Bursts |
+| `⌘+` / `⌘−` | Make thumbnails larger or smaller |
+| `⌘O` | Open a photo folder |
+| `⌘R` | Run or stop AI Cull |
+| `⇧⌘A` | Preview and apply XMP, Finder tags, and Photos outputs |
+| `⇧⌘R` | Use a custom rubric JSON |
+| `⌘,` | Settings, including the AI provider |
+| `⌥⌘I` | Show or hide the inspector |
+| `?` | Show the shortcut guide |
+
+Marking or rating a photo moves to the next one. Turn this off with **Photo › Move to Next Photo After Marking** or in **Settings › General**. Every mark is saved to `.rollpick/report.json` in the background, so there is nothing to save manually.
 
 ## Quickstart: `rollpick` CLI
 
@@ -145,6 +183,12 @@ The error `code` is one of `usage`, `runtime`, `missing_api_key`, `invalid_api_k
 | 4 | missing or invalid API key |
 | 5 | apply completed with errors or failed writes |
 
+`rollpick scan --progress-json` emits newline-delimited progress events on stderr, at most twice per second plus a final event. It is independent of `--json`, and it replaces the interactive progress line, so progress never mixes terminal escapes into the stream. Each line has this shape:
+
+```json
+{"progress":{"completed":2,"total":5,"cacheHits":7,"apiCalls":1}}
+```
+
 `provider status --json` is the stable way to inspect the effective shared provider configuration. With a synthetic Google key in the environment it prints output like:
 
 ```sh
@@ -218,29 +262,6 @@ Rollpick never moves or rewrites original image data. Applying culling results c
 
 Reports, scan caches, and restored app sessions live in the scanned folder's `.rollpick/` directory unless you choose different paths.
 
-## Keyboard shortcuts
-
-| Keys | Action |
-| --- | --- |
-| `P` / `U` / `X` | Mark the selected photo as Pick, Review, or Reject |
-| `1`–`5` / `0` | Set or clear the star rating |
-| `B` | Keep the selected frame and reject the rest of its burst |
-| `⌘Z` / `⇧⌘Z` | Undo or redo marks, ratings, threshold changes, and rubric switches |
-| Arrow keys, `Home`, `End` | Move through the photo grid |
-| `Space` | Open or close Quick Look |
-| `⌘⏎` | Reveal the selected photo in Finder |
-| `⌘1`–`⌘5` | Show All, Picks, Review, Rejects, or Bursts |
-| `⌘+` / `⌘−` | Make thumbnails larger or smaller |
-| `⌘O` | Open a photo folder |
-| `⌘R` | Run or stop AI Cull |
-| `⇧⌘A` | Preview and apply XMP, Finder tags, and Photos outputs |
-| `⇧⌘R` | Use a custom rubric JSON |
-| `⌘,` | Settings, including the AI provider |
-| `⌥⌘I` | Show or hide the inspector |
-| `?` | Show the shortcut guide |
-
-Marking or rating a photo moves to the next one. Turn this off with **Photo › Move to Next Photo After Marking** or in **Settings › General**. Every mark is saved to `.rollpick/report.json` in the background, so there is nothing to save manually.
-
 ## Threshold scale
 
 `weightedScore` is normalized to `0.0...1.0`. Rubric `pickMinScore`, `reviewMinScore`, and every `starCutoffs` value use that same normalized scale and are validated during rubric loading. `hardRejectThreshold` and `minConfidence` are hard-gate probabilities on `0.01...0.99`. `rollpick report --pick-min 0.65` compares stored normalized weighted scores directly against `0.65`, and `rollpick eval --sweep` covers normalized thresholds from `0.0` through `1.0`.
@@ -267,6 +288,8 @@ CI and the pre-push hook run this same gate.
 ## Status
 
 Rollpick is an early public preview. The scanner, rendition pipeline, cache, culling engine, metadata writers, headless CLI, and pure AppKit app compile and are covered by contract tests. Hosted Decisions API scans generally require a user-provided API key; local System One-compatible endpoints may not.
+
+Screenshot photos are public domain (CC0) from Wikimedia Commons; see [credits](docs/screenshots/CREDITS.md).
 
 ## License
 

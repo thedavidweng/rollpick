@@ -573,7 +573,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         gridController.keepBestOfBurstForSelection()
     }
 
+    @objc func viewPhotoAction(_ sender: Any?) {
+        gridController.toggleViewer()
+    }
+
     @objc func quickLookAction(_ sender: Any?) {
+        gridController.setViewerOpen(false)
         gridController.toggleQuickLook()
     }
 
@@ -628,6 +633,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             let verdict: CullVerdict = menuItem.action == #selector(markPickAction(_:)) ? .pick
                 : menuItem.action == #selector(markReviewAction(_:)) ? .review : .reject
             menuItem.state = gridController.selectedRow?.evaluation?.verdict == verdict ? .on : .off
+            return canTriageSelection
+        case #selector(viewPhotoAction(_:)):
+            menuItem.title = gridController.isViewerOpen ? "Close Photo" : "View Photo"
             return canTriageSelection
         case #selector(quickLookAction(_:)), #selector(revealInFinderAction(_:)):
             return canTriageSelection
