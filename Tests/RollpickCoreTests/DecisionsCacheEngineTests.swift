@@ -561,6 +561,49 @@ struct DecisionsCacheEngineTests {
         #expect(lowNonChampion.starRating == 0)
     }
 
+    @Test func evaluatorExplainsLowScoreRejectsAndLeavesManualEvaluationsUntouched() throws {
+        let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
+        let rubric = makeTestRubric(hardGateIDs: ["z_gate", "a_gate"])
+        let asset = makeAsset(stem: "low-score-frame")
+
+        func answers(gateNoul: Double) -> [String: DecisionAnswer] {
+            [
+                "z_gate": .noul(noul: gateNoul, confidence: 0.95),
+                "a_gate": .noul(noul: gateNoul, confidence: 0.95),
+                "composition": .score(
+                    score: 1,
+                    probabilities: ["1": 1],
+                    legend: ["1": "weak"],
+                    confidence: 0.95
+                ),
+            ]
+        }
+
+        let gatedLowScore = evaluator.evaluate(asset: asset, answers: answers(gateNoul: 0.9), rubric: rubric)
+        #expect(gatedLowScore.verdict == .reject)
+        #expect(gatedLowScore.rejectReasons == ["a_gate", "z_gate", "low_score"])
+
+        let lowScoreOnly = evaluator.evaluate(asset: asset, answers: answers(gateNoul: 0.1), rubric: rubric)
+        #expect(lowScoreOnly.verdict == .reject)
+        #expect(lowScoreOnly.rejectReasons == ["low_score"])
+
+        let manual = makeEvaluation(
+            id: "manual-frame",
+            stem: "manual-frame",
+            verdict: .review,
+            weightedScore: 0,
+            rejectReasons: ["manual"]
+        )
+        let manualReport = CullReport(
+            model: rubric.model,
+            rubricVersion: rubric.version,
+            generatedAt: Date(timeIntervalSince1970: 0),
+            evaluations: [manual]
+        )
+        let reevaluated = evaluator.reevaluate(report: manualReport, rubric: rubric, thresholds: rubric.thresholds)
+        #expect(reevaluated.evaluations == [manual])
+    }
+
     @Test func reevaluationCapsOnlyNonChampionsInResolvedBursts() throws {
         let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
         let rubric = makeTestRubric()
@@ -964,7 +1007,8 @@ struct DecisionsCacheEngineTests {
         verdict: CullVerdict,
         weightedScore: Double,
         isBurstChampion: Bool = false,
-        burstGroupID: String? = nil
+        burstGroupID: String? = nil,
+        rejectReasons: [String] = []
     ) -> PhotoEvaluation {
         PhotoEvaluation(
             assetID: id,
@@ -976,6 +1020,7 @@ struct DecisionsCacheEngineTests {
             scoreResults: [:],
             weightedScore: weightedScore,
             minConfidence: 0.55,
+            rejectReasons: rejectReasons,
             isBurstChampion: isBurstChampion,
             burstGroupID: burstGroupID,
             evaluatedAt: Date(timeIntervalSince1970: 0)
@@ -1244,15 +1289,16 @@ private func emptyDecisionRequest() -> CreateDecisionRequest {
 private func makeTestRubric(
     hardGateThreshold: Double = 0.8,
     hardGateQualityWeight: Double? = nil,
-    compositionWeight: Double = 1
+    compositionWeight: Double = 1,
+    hardGateIDs: [String] = ["test_gate"]
 ) -> RubricConfig {
     RubricConfig(
         version: "test-rubric",
         model: "test-model",
         resolution: .high,
-        hardGates: [
+        hardGates: hardGateIDs.map { gateID in
             NoulQuestionSpec(
-                id: "test_gate",
+                id: gateID,
                 instructions: "Is this a technical failure?",
                 criteria: NoulCriteria(
                     trueDescription: "The defect is present.",
@@ -1261,7 +1307,7 @@ private func makeTestRubric(
                 threshold: hardGateThreshold,
                 qualityWeight: hardGateQualityWeight
             )
-        ],
+        },
         aestheticScores: [
             ScoreQuestionSpec(
                 id: "composition",

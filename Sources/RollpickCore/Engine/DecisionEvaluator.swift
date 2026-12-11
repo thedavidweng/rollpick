@@ -88,6 +88,9 @@ public struct DecisionEvaluator: Sendable {
             evaluation.isBurstChampion ? evaluation.burstGroupID : nil
         })
         let evaluations = report.evaluations.map { evaluation in
+            if evaluation.rejectReasons.contains("manual") {
+                return evaluation
+            }
             var gateConfidences: [String: Double] = [:]
             for gateID in evaluation.gateResults.keys {
                 gateConfidences[gateID] = evaluation.rejectReasons.contains(gateID) ? 1.0 : 0
@@ -172,6 +175,9 @@ public struct DecisionEvaluator: Sendable {
             verdict = .review
         } else {
             verdict = .reject
+        }
+        if verdict == .reject, comparisonScore < reviewThreshold {
+            rejectReasons.append("low_score")
         }
 
         var starRating: Int
