@@ -9,6 +9,9 @@ let package = Package(
         .executable(name: "rollpick", targets: ["RollpickCLI"]),
         .executable(name: "RollpickApp", targets: ["RollpickApp"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.8.2")
+    ],
     targets: [
         .target(
             name: "RollpickCore",
@@ -17,9 +20,16 @@ let package = Package(
                 .linkedLibrary("sqlite3")
             ]
         ),
+        .target(
+            name: "RollpickCLIKit",
+            dependencies: [
+                "RollpickCore",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
+        ),
         .executableTarget(
             name: "RollpickCLI",
-            dependencies: ["RollpickCore"]
+            dependencies: ["RollpickCLIKit"]
         ),
         .executableTarget(
             name: "RollpickApp",
@@ -28,6 +38,13 @@ let package = Package(
         .testTarget(
             name: "RollpickCoreTests",
             dependencies: ["RollpickCore"]
+        ),
+        .testTarget(
+            name: "RollpickCLITests",
+            dependencies: [
+                "RollpickCLIKit",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
         ),
     ]
 )
