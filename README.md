@@ -145,6 +145,12 @@ The error `code` is one of `usage`, `runtime`, `missing_api_key`, `invalid_api_k
 | 4 | missing or invalid API key |
 | 5 | apply completed with errors or failed writes |
 
+`rollpick scan --progress-json` emits newline-delimited progress events on stderr, at most twice per second plus a final event. The stream is independent of `--json` and TTY detection. Each line has this shape:
+
+```json
+{"progress":{"completed":2,"total":5,"cacheHits":7,"apiCalls":1}}
+```
+
 `provider status --json` is the stable way to inspect the effective shared provider configuration. With a synthetic Google key in the environment it prints output like:
 
 ```sh
