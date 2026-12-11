@@ -306,8 +306,8 @@ final class InspectorViewController: NSViewController {
             label.textColor = .systemRed
             detailStack.addArrangedSubview(label)
         }
-        if let burst = row.burstBadge, !evaluation.isBurstChampion {
-            detailStack.addArrangedSubview(secondaryLabel("AI Cull preferred another frame of \(burst.split(separator: "·").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? burst). Press B to keep this one instead."))
+        if let burst = row.burstBadge, !evaluation.isBurstChampion, store.burstHasChampion(row) {
+            detailStack.addArrangedSubview(secondaryLabel("AI Cull preferred another frame of \(burst). Press B to keep this one instead."))
         }
 
         let answerCount = evaluation.gateResults.count + evaluation.scoreResults.count

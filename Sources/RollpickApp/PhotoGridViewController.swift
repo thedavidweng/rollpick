@@ -330,7 +330,7 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
 
     /// Opening needs a selected photo; the grid keeps keyboard focus so every shortcut still applies.
     func setViewerOpen(_ open: Bool) {
-        let open = open && selectedRow != nil
+        let open = open && selectedRow != nil && loadingFolderName == nil
         guard open != isViewerOpen else {
             return
         }
@@ -403,6 +403,9 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     }
 
     func setLoading(folderName: String?) {
+        if folderName != nil {
+            setViewerOpen(false)
+        }
         loadingFolderName = folderName
         updateEmptyState()
     }
@@ -788,8 +791,8 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
             return item
         }
         photoItem.configure(row: rows[indexPath.item])
-        photoItem.onActivate = { [weak self] in
-            guard let self, let index = self.rows.firstIndex(where: { $0.asset.captureStem == photoItem.representedStem }) else {
+        photoItem.onActivate = { [weak self, weak photoItem] in
+            guard let self, let photoItem, let index = self.rows.firstIndex(where: { $0.asset.captureStem == photoItem.representedStem }) else {
                 return
             }
             self.selectRow(at: index, scroll: true)

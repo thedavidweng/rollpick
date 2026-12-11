@@ -143,6 +143,7 @@ public enum RubricLoaderError: Error, Equatable, Sendable, LocalizedError {
     case invalidNoulQualityWeight(String)
     case invalidScoreLevels(String)
     case invalidBurstFrameRange
+    case reservedQuestionID(String)
     case invalidNormalizedScoreThreshold(field: String, value: Double)
 
     public var errorDescription: String? {
@@ -157,6 +158,8 @@ public enum RubricLoaderError: Error, Equatable, Sendable, LocalizedError {
             "score question '\(id)' must have ordered levels starting at 0"
         case .invalidBurstFrameRange:
             "burst comparison frame range is invalid"
+        case let .reservedQuestionID(id):
+            "question ID '\(id)' is reserved for Rollpick's own reject reasons"
         case let .invalidNormalizedScoreThreshold(field, value):
             "rubric threshold '\(field)' must use the normalized 0.0...1.0 score scale; got \(value)"
         }
@@ -164,6 +167,9 @@ public enum RubricLoaderError: Error, Equatable, Sendable, LocalizedError {
 }
 
 public enum RubricLoader {
+    /// Reject reasons Rollpick adds itself; a question with one of these IDs would be mistaken for them.
+    public static let reservedQuestionIDs: Set<String> = ["manual", "low_score"]
+
     public static func load(url: URL) throws -> RubricConfig {
         try load(data: Data(contentsOf: url))
     }
@@ -248,6 +254,9 @@ public enum RubricLoader {
         }
         guard seen.insert(rubric.burstComparison.id).inserted else {
             throw RubricLoaderError.duplicateQuestionID(rubric.burstComparison.id)
+        }
+        if let reserved = seen.intersection(reservedQuestionIDs).sorted().first {
+            throw RubricLoaderError.reservedQuestionID(reserved)
         }
         guard rubric.burstComparison.minimumFrames >= 2,
             rubric.burstComparison.maximumFrames >= rubric.burstComparison.minimumFrames

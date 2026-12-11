@@ -98,6 +98,17 @@ struct ContractTests {
         }
     }
 
+    @Test(arguments: ["manual", "low_score"])
+    func rubricLoaderRejectsReservedQuestionIDs(id: String) throws {
+        var object = try defaultRubricObject()
+        var hardGates = try #require(object["hardGates"] as? [[String: Any]])
+        hardGates[0]["id"] = id
+        object["hardGates"] = hardGates
+        #expect(throws: RubricLoaderError.reservedQuestionID(id)) {
+            try RubricLoader.load(data: JSONSerialization.data(withJSONObject: object))
+        }
+    }
+
     private func assertInvalidThreshold(field: String, value: Double) throws {
         var object = try defaultRubricObject()
         var thresholds = try #require(object["thresholds"] as? [String: Any])

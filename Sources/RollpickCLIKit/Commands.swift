@@ -299,7 +299,7 @@ enum CLICommands {
             enablesBurstChampionPass: burstEnabled
         )
         let progressReporter = ScanProgressReporter(
-            isEnabled: !command.json && isatty(STDERR_FILENO) != 0,
+            isEnabled: !command.json && !command.progressJson && isatty(STDERR_FILENO) != 0,
             emitsJSON: command.progressJson,
             total: assets.count
         )

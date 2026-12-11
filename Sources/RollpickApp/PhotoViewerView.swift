@@ -103,6 +103,7 @@ final class PhotoViewerView: NSView {
         nameLabel.stringValue = row.asset.captureStem
         positionLabel.stringValue = "\(position + 1) of \(count)"
         configureVerdict(row.evaluation)
+        setAccessibilityLabel("Photo viewer, \(row.asset.captureStem), \(position + 1) of \(count)")
 
         let url = row.asset.primaryFileURL
         guard url != shownURL else {
@@ -122,7 +123,6 @@ final class PhotoViewerView: NSView {
                 _ = await cache.image(for: neighbor, maximumPixelSize: Self.displayPixelSize)
             }
         }
-        setAccessibilityLabel("Photo viewer, \(row.asset.captureStem), \(position + 1) of \(count)")
     }
 
     func reset() {

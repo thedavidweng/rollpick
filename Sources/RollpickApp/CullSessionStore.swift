@@ -274,6 +274,14 @@ final class CullSessionStore {
         return assets.count { (evaluationsByStem[$0.captureStem]?.burstGroupID ?? $0.burstGroupID) == burstGroupID }
     }
 
+    /// Whether AI Cull chose a best frame for the burst `row` belongs to.
+    func burstHasChampion(_ row: PhotoGridRow) -> Bool {
+        guard let burstGroupID = row.burstGroupID else {
+            return false
+        }
+        return evaluationsByStem.values.contains { $0.burstGroupID == burstGroupID && $0.isBurstChampion }
+    }
+
     /// Picks `stem` and rejects every other frame of its burst in one undoable step.
     func keepBestOfBurst(_ stem: String) -> BurstKeepResult {
         var updatedSession = session
