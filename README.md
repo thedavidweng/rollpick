@@ -63,11 +63,35 @@ rollpick rubric validate rubric.json
 rollpick rubric validate rubric.json --json
 ```
 
-Reclassify a report after changing normalized thresholds:
+Inspect and edit the same saved session file the app writes. These commands accept either `<folder>/.rollpick/report.json` or the photo folder itself:
 
 ```sh
-rollpick report photos/.rollpick/report.json --pick-min 0.7
-rollpick report photos/.rollpick/report.json --review-min 0.5 --out adjusted-report.json
+rollpick list photos/ --filter bursts --sort score
+rollpick list photos/ --filter picks --manual --json
+rollpick show photos/ IMG_0001 --json
+rollpick mark photos/ IMG_0001 IMG_0002 --verdict reject --stars 1
+rollpick mark photos/ IMG_0001 --clear
+rollpick burst list photos/
+rollpick burst keep photos/ IMG_0002 --dry-run
+```
+
+`list` rows contain the stem, effective verdict and stars, weighted score, burst metadata, manual-override state, and reject reasons. Its human output is an aligned table; with two synthetic burst frames it looks like:
+
+```text
+Showing 2 of 2 photo(s)
+stem     verdict  stars  score  burst    best  manual  reasons
+frame-a  review   2      0.860  burst-1  yes   no      -
+frame-b  review   2      0.800  burst-1  no    no      -
+```
+
+`show --json` returns `stem`, the `effective` evaluation, the base `ai` evaluation, and `override` (`null` when unmarked). `mark` validates every stem before writing and saves atomically unless `--dry-run` is passed. `burst keep` picks the requested burst frame and rejects its siblings.
+
+Reclassify a saved session after changing normalized thresholds. Manual overrides are preserved; `--write` atomically updates the input session, while `--out` writes a separate persisted session:
+
+```sh
+rollpick report photos/ --pick-min 0.7 --write
+rollpick report photos/.rollpick/report.json --reset
+rollpick report photos/.rollpick/report.json --review-min 0.5 --out adjusted-session.json
 ```
 
 Preview or write outputs. Dry-run is the default; `--yes` is required for mutations:
