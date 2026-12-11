@@ -152,7 +152,7 @@ struct OutputWritersTests {
             fileSizeBytes: 11
         )
         let evaluation = makeEvaluation(assetID: "asset-2", stem: "IMG_0002", verdict: .reject, starRating: 1)
-        let options = ApplyOptions(writeXMP: true, writeFinderTags: true, dryRun: false)
+        let options = ApplyOptions(writeXMP: true, embedJPEGXMP: true, writeFinderTags: true, dryRun: false)
 
         let summary = await ApplyCoordinator().apply(evaluations: [evaluation], assets: [asset], options: options)
 
@@ -168,6 +168,9 @@ struct OutputWritersTests {
         #expect(xmp.contains("<rdf:li>rollpick/reject</rdf:li>"))
         #expect(try FinderTagWriter().tags(for: rawURL).contains("Rollpick:Reject"))
         #expect(try FinderTagWriter().tags(for: jpegURL).contains("Rollpick:Reject"))
+        let skip = try #require(summary.actions.first { $0.kind == .skip && $0.destinationURL == jpegURL })
+        #expect(!skip.didWrite)
+        #expect(try Data(contentsOf: jpegURL) == Data("jpeg fixture".utf8))
     }
 
     @Test func photoKitRatingMappingIsExact() {
