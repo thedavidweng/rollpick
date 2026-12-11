@@ -9,7 +9,8 @@ final class PhotoGridItem: NSCollectionViewItem {
 
     private var thumbnailCache: ThumbnailCache { .shared }
     private let selectionRing = NSView()
-    /// Square slot that keeps the grid aligned; `photoView` sits inside it at the photo's own aspect ratio.
+    /// 4:3 slot that keeps the grid aligned; `photoView` sits inside it at the photo's own aspect ratio.
+    static let slotAspect: CGFloat = 4.0 / 3.0
     private let slotView = NSView()
     private let photoView = NSView()
     private var aspectConstraint: NSLayoutConstraint?
@@ -91,7 +92,7 @@ final class PhotoGridItem: NSCollectionViewItem {
             slotView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
             slotView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
             slotView.topAnchor.constraint(equalTo: view.topAnchor, constant: 5),
-            slotView.heightAnchor.constraint(equalTo: slotView.widthAnchor),
+            slotView.heightAnchor.constraint(equalTo: slotView.widthAnchor, multiplier: 1 / Self.slotAspect),
 
             photoView.centerXAnchor.constraint(equalTo: slotView.centerXAnchor),
             photoView.centerYAnchor.constraint(equalTo: slotView.centerYAnchor),

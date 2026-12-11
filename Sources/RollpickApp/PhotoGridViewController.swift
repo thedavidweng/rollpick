@@ -817,8 +817,9 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         let desiredColumns = max(2, Int((width - horizontalInsets + spacing) / (GridPreferences.thumbnailSize + spacing)))
         columnCount = desiredColumns
         let itemWidth = floor((width - horizontalInsets - spacing * CGFloat(desiredColumns - 1)) / CGFloat(desiredColumns))
-        // Square thumbnail inset by 5 pt per side, then the filename row.
-        return NSSize(width: itemWidth, height: itemWidth - 10 + 5 + 6 + PhotoGridItem.captionHeight + 4)
+        // 4:3 photo slot inset by 5 pt per side, then the filename row.
+        let slotHeight = (itemWidth - 10) / PhotoGridItem.slotAspect
+        return NSSize(width: itemWidth, height: slotHeight + 5 + 6 + PhotoGridItem.captionHeight + 4)
     }
 
     @objc private func openFolderButtonClicked(_ sender: Any?) {

@@ -28,6 +28,11 @@ final class PhotoViewerView: NSView {
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.imageAlignment = .alignCenter
         imageView.translatesAutoresizingMaskIntoConstraints = false
+        // A full-size rendition must never push the window larger; the photo scales into whatever space there is.
+        for orientation in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            imageView.setContentCompressionResistancePriority(.init(1), for: orientation)
+            imageView.setContentHuggingPriority(.init(1), for: orientation)
+        }
         addSubview(imageView)
 
         infoBar.material = .hudWindow
