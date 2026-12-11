@@ -39,5 +39,12 @@ let package = Package(
             name: "RollpickCoreTests",
             dependencies: ["RollpickCore"]
         ),
+        .testTarget(
+            name: "RollpickCLITests",
+            dependencies: [
+                "RollpickCLIKit",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
+        ),
     ]
 )
