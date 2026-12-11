@@ -92,6 +92,15 @@ public enum DecisionsProvider: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    /// The provider a pasted key belongs to, when its format is recognizable.
+    public init?(keyFormat: APIKeyFormat) {
+        switch keyFormat {
+        case .googleAIStudio: self = .google
+        case .openRouter: self = .openRouter
+        case .unknown: return nil
+        }
+    }
+
     public func allowsEmptyKey(endpointURL: URL) -> Bool {
         guard self == .systemOne, let host = endpointURL.host?.lowercased() else {
             return false
@@ -157,14 +166,14 @@ public struct DecisionsProviderSettings: @unchecked Sendable {
         modelOverride(provider: provider) ?? provider.defaultModelOverride(rubricModel: rubricModel)
     }
 
-    static func normalized(_ value: String?) -> String? {
+    public static func normalized(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
         return trimmed
     }
 
-    static func validatedEndpointURL(_ rawValue: String) -> URL? {
+    public static func validatedEndpointURL(_ rawValue: String) -> URL? {
         guard let url = URL(string: rawValue),
             let scheme = url.scheme?.lowercased(),
             scheme == "http" || scheme == "https",

@@ -367,42 +367,19 @@ enum ProviderCLI {
     ) throws -> ProviderStatusOutput {
         let provider = try provider(named: command.provider, settings: dependencies.settings)
         let rubricModel = try RubricResolver.load(path: nil).model
-        let endpointURL = try endpointURL(provider: provider, settings: dependencies.settings)
-        let settingsModelOverride = dependencies.settings.effectiveModelOverride(provider: provider, rubricModel: rubricModel)
-        do {
-            let configuration = try DecisionsProviderResolver.resolve(
-                provider: provider,
-                settings: dependencies.settings,
-                rubricModel: rubricModel,
-                environment: dependencies.environment,
-                keychainLookup: dependencies.keychainLookup
-            )
-            return ProviderStatusOutput(
-                provider: provider.rawValue,
-                endpoint: configuration.endpointURL.absoluteString,
-                endpointIsDefault: dependencies.settings.endpointString(provider: provider) == nil,
-                modelOverride: configuration.modelOverride,
-                keySource: keySourceName(configuration.keySource),
-                maskedKey: maskedKey(configuration.key)
-            )
-        } catch let error as DecisionsProviderError {
-            guard case .missingAPIKey = error else {
-                throw cliError(for: error)
-            }
-            let resolvedKey = DecisionsAPIKeyStore.resolveKey(
-                provider: provider,
-                environment: dependencies.environment,
-                keychainLookup: dependencies.keychainLookup
-            )
-            return ProviderStatusOutput(
-                provider: provider.rawValue,
-                endpoint: endpointURL.absoluteString,
-                endpointIsDefault: dependencies.settings.endpointString(provider: provider) == nil,
-                modelOverride: settingsModelOverride,
-                keySource: keySourceName(resolvedKey.source),
-                maskedKey: resolvedKey.key.flatMap(maskedKey)
-            )
-        }
+        let resolvedKey = DecisionsAPIKeyStore.resolveKey(
+            provider: provider,
+            environment: dependencies.environment,
+            keychainLookup: dependencies.keychainLookup
+        )
+        return ProviderStatusOutput(
+            provider: provider.rawValue,
+            endpoint: try endpointURL(provider: provider, settings: dependencies.settings).absoluteString,
+            endpointIsDefault: dependencies.settings.endpointString(provider: provider) == nil,
+            modelOverride: dependencies.settings.effectiveModelOverride(provider: provider, rubricModel: rubricModel),
+            keySource: keySourceName(resolvedKey.source),
+            maskedKey: resolvedKey.key.flatMap(maskedKey)
+        )
     }
 
     static func use(_ command: ProviderUseCommand, dependencies: ProviderCommandDependencies = .live()) throws {
@@ -451,10 +428,10 @@ enum ProviderCLI {
             dependencies.settings.setEndpointString(nil, provider: provider)
             return ProviderEndpointOutput(provider: provider.rawValue, endpoint: nil, cleared: true, changed: changed)
         }
-        guard let rawValue = command.url, let normalized = normalizedCLIValue(rawValue) else {
+        guard let rawValue = command.url, let normalized = DecisionsProviderSettings.normalized(rawValue) else {
             throw CLIError.usage("provider endpoint expects <url> or --clear")
         }
-        guard let url = validatedCLIEndpointURL(normalized) else {
+        guard let url = DecisionsProviderSettings.validatedEndpointURL(normalized) else {
             throw CLIError.usage("endpoint must be an absolute http or https URL; got \(normalized)")
         }
         let changed = dependencies.settings.endpointString(provider: provider) != normalized
@@ -492,7 +469,7 @@ enum ProviderCLI {
             dependencies.settings.setModelOverride(nil, provider: provider)
             return ProviderModelOutput(provider: provider.rawValue, modelOverride: nil, cleared: true, changed: changed)
         }
-        guard let rawValue = command.model, let normalized = normalizedCLIValue(rawValue) else {
+        guard let rawValue = command.model, let normalized = DecisionsProviderSettings.normalized(rawValue) else {
             throw CLIError.usage("provider model expects <id> or --clear")
         }
         let changed = dependencies.settings.modelOverride(provider: provider) != normalized
@@ -527,7 +504,7 @@ enum ProviderCLI {
         let provider: DecisionsProvider
         if let requested = command.provider {
             provider = try parseProvider(requested, label: "--provider")
-        } else if let detected = detectedProvider(forKeyFormat: pasted.format) {
+        } else if let detected = DecisionsProvider(keyFormat: pasted.format) {
             provider = detected
         } else {
             throw CLIError.usage("the key format was not recognized; pass --provider google, openrouter, or systemone")
@@ -698,23 +675,7 @@ enum ProviderCLI {
         return PastedAPIKey(key)?.masked ?? "••••"
     }
 
-    private static func normalizedCLIValue(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
-    }
 
-    private static func validatedCLIEndpointURL(_ rawValue: String) -> URL? {
-        guard let url = URL(string: rawValue),
-            let scheme = url.scheme?.lowercased(),
-            scheme == "http" || scheme == "https",
-            url.host != nil
-        else {
-            return nil
-        }
-        return url
-    }
 
     private static func redactingKey(_ message: String, key: String) -> String {
         guard !key.isEmpty else {
@@ -723,16 +684,6 @@ enum ProviderCLI {
         return message.replacingOccurrences(of: key, with: "••••")
     }
 
-    private static func detectedProvider(forKeyFormat format: APIKeyFormat) -> DecisionsProvider? {
-        switch format {
-        case .googleAIStudio:
-            .google
-        case .openRouter:
-            .openRouter
-        case .unknown:
-            nil
-        }
-    }
 
     private static func connectionStatus(
         for provider: DecisionsProvider,

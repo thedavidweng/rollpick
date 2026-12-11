@@ -438,14 +438,6 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
 }
 
 extension DecisionsProvider {
-    init?(keyFormat: APIKeyFormat) {
-        switch keyFormat {
-        case .googleAIStudio: self = .google
-        case .openRouter: self = .openRouter
-        case .unknown: return nil
-        }
-    }
-
     var keyPageURL: URL? {
         switch self {
         case .google: URL(string: "https://aistudio.google.com/apikey")
