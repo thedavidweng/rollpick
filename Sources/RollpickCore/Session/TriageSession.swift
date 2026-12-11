@@ -98,6 +98,10 @@ public struct TriageSession: Equatable, Sendable {
         sourceReport != nil
     }
 
+    public var orderedEvaluations: [PhotoEvaluation] {
+        stemOrder.compactMap { evaluationsByStem[$0] }
+    }
+
     public mutating func setVerdict(_ verdict: CullVerdict, for stem: String) throws {
         try setVerdicts([stem: verdict])
     }
@@ -173,7 +177,7 @@ public struct TriageSession: Equatable, Sendable {
     }
 
     public func makePersistedSession() -> PersistedCullSession? {
-        let effectiveEvaluations = stemOrder.compactMap { evaluationsByStem[$0] }
+        let effectiveEvaluations = orderedEvaluations
         guard !effectiveEvaluations.isEmpty else {
             return nil
         }
