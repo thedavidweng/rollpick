@@ -4,7 +4,7 @@ Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large
 
 ## Principles
 
-- **Native and fast**: Swift 6, SwiftPM, pure AppKit UI, ImageIO/Vision/local SQLite, and zero third-party package dependencies.
+- **Native and fast**: Swift 6, SwiftPM, pure AppKit UI, ImageIO/Vision/local SQLite; Apple's swift-argument-parser is the only package dependency and is used by the CLI.
 - **Low intrusiveness**: originals stay in place. Rollpick writes conservative XMP sidecar merges, optional embedded JPEG XMP, Finder tags, and macOS 27 PhotoKit ratings where supported.
 - **Calibrated decisions**: hard gates catch closed eyes, unintended blur, edge distractions, severe exposure failure, and accidental frames; ordered 0–4 rubric answers are weighted into normalized 0.0–1.0 scores.
 - **Burst-aware**: visually similar frames are grouped before culling, and 2–6 surviving burst frames are compared directly so only the strongest champion is picked.
@@ -86,6 +86,28 @@ rollpick bench photos/ --limit 100
 rollpick bench photos/ --vision --json
 ```
 
+Show detailed command help with either form:
+
+```sh
+rollpick help scan
+rollpick scan --help
+```
+
+Print shell completions with the discoverable subcommand or ArgumentParser's built-in option:
+
+```sh
+rollpick completion zsh
+rollpick --generate-completion-script zsh
+```
+
+`zsh`, `bash`, and `fish` are supported. Commands that accept `--json` keep stdout reserved for one compact result object. If such a command fails, stderr carries one compact error line instead:
+
+```json
+{"error":{"code":"usage","message":"--dry-run cannot be used together with --yes","exitCode":2}}
+```
+
+The error `code` is one of `usage`, `runtime`, `missing_api_key`, `payment_required`, or `apply_failed`; `exitCode` matches the process exit status. Without `--json`, human-readable errors remain on stderr.
+
 ## Decisions providers
 
 `rollpick scan` defaults to Google AI Studio's native wire format:
@@ -157,9 +179,11 @@ Marking or rating a photo moves to the next one. Turn this off with **Photo › 
 ## Repository layout
 
 - `Sources/RollpickCore` — shared models, Google-native and System One Decisions wire contracts, rubric loader, cache and output protocols
-- `Sources/RollpickCLI` — `rollpick` command-line executable
+- `Sources/RollpickCLI` — thin `rollpick` executable entry point
+- `Sources/RollpickCLIKit` — `rollpick` commands built with swift-argument-parser
 - `Sources/RollpickApp` — native macOS app shell (pure AppKit, no SwiftUI)
-- `Tests/RollpickCoreTests` — contract tests
+- `Tests/RollpickCoreTests` — core contract tests
+- `Tests/RollpickCLITests` — CLI parsing tests
 - `rubrics/default-photography.json` — generic photography culling rubric
 - `scripts/build-app.sh` — signed release bundle packager
 
