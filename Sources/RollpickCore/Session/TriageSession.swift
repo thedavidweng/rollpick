@@ -27,6 +27,8 @@ public struct TriageSession: Equatable, Sendable {
     private var knownStems: Set<String>
     private var assetBurstGroupIDs: [String: String]
     private var sourceReport: CullReport?
+    /// Fingerprint of the rubric the stored scores came from; edits and threshold changes keep it.
+    public private(set) var scoredRubricFingerprint: String?
 
     public init(
         rubric: RubricConfig,
@@ -76,6 +78,7 @@ public struct TriageSession: Equatable, Sendable {
             additionalStems: effectiveEvaluations.map(\.stem) + baseEvaluations.map(\.stem)
         )
         self.knownStems.formUnion(self.stemOrder)
+        self.scoredRubricFingerprint = persisted.rubricFingerprint
         self.sourceReport = CullReport(
             model: persisted.model,
             rubricVersion: persisted.rubricVersion,
@@ -195,7 +198,7 @@ public struct TriageSession: Equatable, Sendable {
             baseEvaluations: manualOverrides.isEmpty ? nil : baseEvaluations,
             manualOverrides: manualOverrides.isEmpty ? nil : manualOverrides,
             thresholds: thresholds,
-            rubricFingerprint: RubricFingerprint.make(for: rubric)
+            rubricFingerprint: scoredRubricFingerprint ?? RubricFingerprint.make(for: rubric)
         )
     }
 

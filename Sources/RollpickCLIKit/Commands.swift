@@ -400,6 +400,9 @@ enum CLICommands {
 
     static func report(_ command: ReportCommand) throws {
         let loaded = try TriageSessionSupport.load(reportInput: command.reportPath, rubricPath: command.rubric)
+        if let scored = loaded.session.scoredRubricFingerprint, scored != RubricFingerprint.make(for: loaded.session.rubric) {
+            throw CLIError.usage("this session was scored with a different rubric; pass --rubric with the rubric used for the scan")
+        }
         var session = loaded.session
         if command.reset {
             session.resetThresholds()

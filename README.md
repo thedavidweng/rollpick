@@ -128,7 +128,7 @@ rollpick --generate-completion-script zsh
 
 ## Automation and agents
 
-Commands that accept `--json` keep stdout reserved for exactly one compact JSON object. Progress and diagnostics stay on stderr. If a command invoked with `--json` fails, stdout stays empty and stderr carries one compact error line:
+Commands that accept `--json` keep stdout reserved for exactly one compact JSON object. Progress and diagnostics stay on stderr. If a command invoked with `--json` fails, stdout stays empty and stderr carries one compact error line. The one exception is `apply`: when some writes fail it still prints its `ApplySummary` on stdout, then the error line on stderr, and exits 5. The error line looks like this:
 
 ```json
 {"error":{"code":"usage","message":"endpoint must be an absolute http or https URL; got not-a-url","exitCode":2}}
@@ -155,7 +155,7 @@ GEMINI_API_KEY='AIza00000000000000000000000000000000000' rollpick provider statu
 {"endpoint":"https://generativelanguage.googleapis.com/v1beta/decisions","endpointIsDefault":true,"maskedKey":"••••0000","keySource":"environment:GEMINI_API_KEY","provider":"google"}
 ```
 
-API keys are accepted only on stdin, never as command arguments, and are never printed in full:
+`provider key set` reads the key only from stdin, so it stays out of shell history and process lists, and no command prints a full key. (`scan --api-key` still accepts a key for one invocation; prefer the environment or Keychain.)
 
 ```sh
 printf %s "$KEY" | rollpick provider key set

@@ -179,6 +179,20 @@ struct TriageCommandLogicTests {
         #expect(saved.manualOverrides?["frame-a"]?.verdict == .reject)
     }
 
+    @Test func reportRefusesToRescoreWithAnotherRubric() throws {
+        let rootURL = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        try writeSession(
+            rootURL: rootURL,
+            baseEvaluations: [makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)],
+            rubricFingerprint: "scored-with-another-rubric"
+        )
+        let parsed = try RollpickCommand.parseAsRoot(["report", rootURL.path, "--pick-min", "0.5", "--write"])
+        #expect(throws: CLIError.self) {
+            try CLICommands.report(try #require(parsed as? ReportCommand))
+        }
+    }
+
     @Test func reportReevaluatesEvenWithoutThresholdOptions() throws {
         let rootURL = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -234,7 +248,8 @@ struct TriageCommandLogicTests {
         rootURL: URL,
         baseEvaluations: [PhotoEvaluation],
         effectiveEvaluations: [PhotoEvaluation]? = nil,
-        overrides: [String: ManualTriageOverride]? = nil
+        overrides: [String: ManualTriageOverride]? = nil,
+        rubricFingerprint: String? = nil
     ) throws {
         let rubric = makeRubric()
         try SessionReportStore.save(
@@ -246,7 +261,7 @@ struct TriageCommandLogicTests {
                 baseEvaluations: overrides == nil ? nil : baseEvaluations,
                 manualOverrides: overrides,
                 thresholds: rubric.thresholds,
-                rubricFingerprint: "test-fingerprint"
+                rubricFingerprint: try rubricFingerprint ?? RubricFingerprint.make(for: RubricResolver.load(path: nil))
             ),
             rootURL: rootURL
         )

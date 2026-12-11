@@ -241,18 +241,12 @@ final class CullSessionStore {
 
     func resetThresholds() {
         registerUndo("Reset Thresholds")
-        session.updateThresholds(
-            hardReject: rubric.thresholds.hardRejectThreshold,
-            pick: rubric.thresholds.pickMinScore,
-            review: rubric.thresholds.reviewMinScore
-        )
+        session.resetThresholds()
         notify()
     }
 
     var thresholdsMatchRubric: Bool {
-        thresholds.hardRejectThreshold == rubric.thresholds.hardRejectThreshold
-            && thresholds.pickMinScore == rubric.thresholds.pickMinScore
-            && thresholds.reviewMinScore == rubric.thresholds.reviewMinScore
+        thresholds == rubric.thresholds
     }
 
     func evaluation(for stem: String) -> PhotoEvaluation? {

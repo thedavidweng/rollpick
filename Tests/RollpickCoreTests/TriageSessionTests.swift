@@ -75,6 +75,26 @@ struct TriageSessionTests {
         #expect(persisted.thresholds == rubric.thresholds)
     }
 
+    @Test func editsKeepTheFingerprintOfTheRubricThatScoredTheSession() throws {
+        let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)
+        let persisted = PersistedCullSession(
+            model: "test-model",
+            rubricVersion: "custom",
+            generatedAt: fixedDate(),
+            evaluations: [base],
+            baseEvaluations: nil,
+            manualOverrides: nil,
+            thresholds: nil,
+            rubricFingerprint: "scored-with-custom-rubric"
+        )
+        var session = TriageSession(persisted: persisted, rubric: makeRubric())
+
+        try session.setVerdict(.pick, for: "frame-a")
+        session.updateThresholds(hardReject: 0.7, pick: 0.5, review: 0.3)
+
+        #expect(session.makePersistedSession()?.rubricFingerprint == "scored-with-custom-rubric")
+    }
+
     @Test func clearingOverridesReturnsToBaseEvaluation() throws {
         let rubric = makeRubric()
         let base = makeEvaluation(stem: "frame-a", verdict: .reject, starRating: 0, weightedScore: 0.2)
