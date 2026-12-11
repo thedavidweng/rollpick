@@ -19,7 +19,7 @@ struct RollpickCommand: AsyncParsableCommand {
             Examples:
               rollpick scan photos/
               rollpick scan photos/ --json
-              rollpick rubric init rubric.json
+              rollpick provider status --json
               rollpick rubric validate rubric.json --json
 
             Shell completions:
@@ -47,6 +47,7 @@ struct RollpickCommand: AsyncParsableCommand {
             EvalCommand.self,
             BenchCommand.self,
             RubricCommand.self,
+            ProviderCommand.self,
             CompletionCommand.self,
         ]
     )

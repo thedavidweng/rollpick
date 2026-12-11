@@ -191,59 +191,6 @@ private final class ScanProgressReporter: @unchecked Sendable {
     }
 }
 
-private enum ScanProvider: String {
-    case google
-    case openRouter = "openrouter"
-    case systemOne = "systemone"
-
-    var wireFormat: DecisionsWireFormat {
-        switch self {
-        case .google:
-            .googleNative
-        case .openRouter, .systemOne:
-            .systemOne
-        }
-    }
-
-    var authMode: DecisionsAuthMode {
-        switch self {
-        case .google:
-            .googleAPIKeyHeader
-        case .openRouter, .systemOne:
-            .bearerToken
-        }
-    }
-
-    var defaultEndpointURL: URL {
-        switch self {
-        case .google:
-            URL(string: "https://generativelanguage.googleapis.com/v1beta/decisions")!
-        case .openRouter, .systemOne:
-            URL(string: "https://openrouter.ai/api/alpha/decisions")!
-        }
-    }
-
-    var environmentKeys: [String] {
-        switch self {
-        case .google:
-            ["GEMINI_API_KEY", "GEMINI_DECISION_API_KEY"]
-        case .openRouter:
-            ["OPENROUTER_API_KEY"]
-        case .systemOne:
-            ["ROLLPICK_API_KEY", "OPENROUTER_API_KEY"]
-        }
-    }
-
-    func defaultModelOverride(rubricModel: String) -> String? {
-        switch self {
-        case .google, .systemOne:
-            nil
-        case .openRouter:
-            rubricModel == "gemini-decision-1" ? "google/gemini-decision-1" : nil
-        }
-    }
-}
-
 enum CLICommands {
     static func scan(_ command: ScanCommand) async throws {
         let rootURL = try validatedDirectoryURL(command.directory)
@@ -253,10 +200,11 @@ enum CLICommands {
         let networkConcurrency = command.networkConcurrency
         let burstEnabled = command.burst
         let rubric = try RubricResolver.load(path: command.rubric)
-        let provider = try scanProvider(for: command)
-        let endpointURL = try scanEndpointURL(for: command, provider: provider)
-        let apiKey = try resolveAPIKey(for: command, provider: provider, endpointURL: endpointURL)
-        let modelOverride = command.model ?? provider.defaultModelOverride(rubricModel: rubric.model)
+        let providerConfiguration = try ProviderCLI.scanConfiguration(
+            for: command,
+            rubricModel: rubric.model,
+            dependencies: .live()
+        )
 
         let started = ContinuousClock.now
         let assets = try DirectoryScanner().scan(rootURL: rootURL)
@@ -273,12 +221,12 @@ enum CLICommands {
 
         let transport = URLSessionHTTPTransport(maximumConnectionsPerHost: networkConcurrency)
         let decisionsClient = DecisionsAPIClient(
-            apiKey: apiKey,
-            baseURL: endpointURL,
-            wireFormat: provider.wireFormat,
-            endpointURL: endpointURL,
-            authMode: provider.authMode,
-            modelOverride: modelOverride,
+            apiKey: providerConfiguration.key,
+            baseURL: providerConfiguration.endpointURL,
+            wireFormat: providerConfiguration.provider.wireFormat,
+            endpointURL: providerConfiguration.endpointURL,
+            authMode: providerConfiguration.provider.authMode,
+            modelOverride: providerConfiguration.modelOverride,
             transport: transport
         )
         let answerCache = try SQLiteAnswerCache(path: cacheURL.path)
@@ -354,58 +302,6 @@ enum CLICommands {
                     + "Output tokens: \(totalOutputTokens)  Cost: \(totalCost.map { CLIFormat.decimal($0, digits: 6) } ?? "unknown")"
             )
         }
-    }
-
-    private static func scanProvider(for command: ScanCommand) throws -> ScanProvider {
-        guard let rawValue = command.provider else {
-            return .google
-        }
-        guard let provider = ScanProvider(rawValue: rawValue) else {
-            throw CLIError.usage("--provider must be google, openrouter, or systemone; got \(rawValue)")
-        }
-        return provider
-    }
-
-    private static func scanEndpointURL(for command: ScanCommand, provider: ScanProvider) throws -> URL {
-        let rawValue = command.endpoint ?? provider.defaultEndpointURL.absoluteString
-        guard let url = URL(string: rawValue),
-            let scheme = url.scheme?.lowercased(),
-            scheme == "http" || scheme == "https",
-            url.host != nil
-        else {
-            throw CLIError.usage("--endpoint must be an absolute http or https URL; got \(rawValue)")
-        }
-        return url
-    }
-
-    private static func resolveAPIKey(for command: ScanCommand, provider: ScanProvider, endpointURL: URL) throws -> String {
-        let environment = ProcessInfo.processInfo.environment
-        if let apiKey = normalizedSecret(command.apiKey) {
-            return apiKey
-        }
-        for environmentKey in provider.environmentKeys {
-            if let apiKey = normalizedSecret(environment[environmentKey]) {
-                return apiKey
-            }
-        }
-        if provider == .systemOne, isLocalhostEndpoint(endpointURL) {
-            return ""
-        }
-        throw CLIError.missingAPIKey
-    }
-
-    private static func normalizedSecret(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
-    }
-
-    private static func isLocalhostEndpoint(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else {
-            return false
-        }
-        return host == "127.0.0.1" || host == "localhost"
     }
 
     static func rubricInit(_ command: RubricInitCommand) throws {

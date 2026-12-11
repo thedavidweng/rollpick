@@ -9,6 +9,8 @@ struct ScanCommand: AsyncParsableCommand {
 
             The embedded rubric is deterministic; user configuration files are read only when passed with --rubric.
 
+            Provider, endpoint, model, and Keychain keys are shared with the macOS app and can be managed with rollpick provider. Command-line flags take precedence over environment variables, which take precedence over saved settings and Keychain keys.
+
             Provider API key environment fallback order:
               google: GEMINI_API_KEY, GEMINI_DECISION_API_KEY
               openrouter: OPENROUTER_API_KEY
@@ -48,7 +50,7 @@ struct ScanCommand: AsyncParsableCommand {
     @Option(name: .customLong("network-concurrency"), help: ArgumentHelp("Concurrent API requests", valueName: "int"))
     var networkConcurrency = 16
 
-    @Option(name: .customLong("provider"), help: ArgumentHelp("google, openrouter, or systemone (default: google)", valueName: "name"), completion: .list(["google", "openrouter", "systemone"]))
+    @Option(name: .customLong("provider"), help: ArgumentHelp("google, openrouter, or systemone (default: saved provider)", valueName: "name"), completion: .list(["google", "openrouter", "systemone"]))
     var provider: String?
 
     @Option(name: .customLong("endpoint"), help: ArgumentHelp("Decisions endpoint URL (provider default when omitted)", valueName: "url"))
