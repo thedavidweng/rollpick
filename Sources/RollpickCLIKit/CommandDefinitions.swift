@@ -1,10 +1,6 @@
 import ArgumentParser
 
-protocol JSONOutputCommand {
-    var json: Bool { get }
-}
-
-struct ScanCommand: AsyncParsableCommand, JSONOutputCommand {
+struct ScanCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "scan",
         abstract: "Scan a directory, evaluate photos, and write a CullReport",
@@ -79,7 +75,7 @@ struct ScanCommand: AsyncParsableCommand, JSONOutputCommand {
     }
 }
 
-struct ReportCommand: ParsableCommand, JSONOutputCommand {
+struct ReportCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "report",
         abstract: "Re-evaluate a CullReport locally with adjusted thresholds",
@@ -137,7 +133,7 @@ struct ReportCommand: ParsableCommand, JSONOutputCommand {
     }
 }
 
-struct ApplyCommand: AsyncParsableCommand, JSONOutputCommand {
+struct ApplyCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "apply",
         abstract: "Preview or apply XMP sidecars, Finder tags, or Photos ratings",
@@ -185,7 +181,7 @@ struct ApplyCommand: AsyncParsableCommand, JSONOutputCommand {
     }
 }
 
-struct EvalCommand: ParsableCommand, JSONOutputCommand {
+struct EvalCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "eval",
         abstract: "Measure a report against a labeled manifest",
@@ -218,7 +214,7 @@ struct EvalCommand: ParsableCommand, JSONOutputCommand {
     }
 }
 
-struct BenchCommand: AsyncParsableCommand, JSONOutputCommand {
+struct BenchCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bench",
         abstract: "Benchmark local image rendition performance",
@@ -310,7 +306,7 @@ struct RubricInitCommand: ParsableCommand {
     }
 }
 
-struct RubricValidateCommand: ParsableCommand, JSONOutputCommand {
+struct RubricValidateCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "validate",
         abstract: "Validate rubric JSON",
