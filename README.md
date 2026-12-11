@@ -5,7 +5,7 @@ Rollpick is a fast, native, low-intrusiveness macOS photo-culling tool for large
 ## Principles
 
 - **Native and fast**: Swift 6, SwiftPM, pure AppKit UI, ImageIO/Vision/local SQLite; Apple's swift-argument-parser is the only package dependency and is used by the CLI.
-- **Low intrusiveness**: originals stay in place. Rollpick writes conservative XMP sidecar merges, optional embedded JPEG XMP, Finder tags, and macOS 27 PhotoKit ratings where supported.
+- **Low intrusiveness**: originals stay in place. Rollpick writes conservative XMP sidecar merges, Finder tags, and macOS 27 PhotoKit ratings where supported.
 - **Calibrated decisions**: hard gates catch closed eyes, unintended blur, edge distractions, severe exposure failure, and accidental frames; ordered 0–4 rubric answers are weighted into normalized 0.0–1.0 scores.
 - **Burst-aware**: visually similar frames are grouped before culling, and 2–6 surviving burst frames are compared directly so only the strongest champion is picked.
 - **Auditable cache**: every answer is keyed by a deterministic canonical question hash, so rubric edits invalidate only the questions that changed.
@@ -212,7 +212,7 @@ In the macOS app, open a folder and choose **AI Cull** (`⌘R`). If no provider 
 
 Rollpick never moves or rewrites original image data. Applying culling results can write only the outputs you select:
 
-- **XMP**: conservative sidecar merges, plus optional embedded XMP for JPEGs where supported. Existing metadata is preserved; Rollpick merges only the fields it owns.
+- **XMP**: conservative sidecar merges. Existing metadata is preserved; Rollpick merges only the fields it owns. Embedded JPEG XMP is not supported; JPEG files are left unchanged by XMP writing.
 - **Finder tags**: Rollpick-managed verdict tags are replaced without removing unrelated user tags.
 - **Photos ratings**: on macOS 27 where the PhotoKit rating API is available, star ratings can be written to matching Apple Photos assets after you explicitly apply them.
 
@@ -262,7 +262,7 @@ Marking or rating a photo moves to the next one. Turn this off with **Photo › 
 mise run gate
 ```
 
-The gate builds and tests with warnings as errors and verifies that `RollpickApp` contains no SwiftUI imports. CI runs the same build, test, and pure-AppKit checks in one slim macOS job.
+CI and the pre-push hook run this same gate.
 
 ## Status
 

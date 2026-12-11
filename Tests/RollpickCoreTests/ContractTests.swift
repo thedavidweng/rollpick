@@ -4,6 +4,27 @@ import Testing
 @testable import RollpickCore
 
 struct ContractTests {
+    @Test func embeddedDefaultRubricsMatchPublishedJSON() throws {
+        let referenceURL = defaultRubricURL()
+        let root = referenceURL.deletingLastPathComponent().deletingLastPathComponent()
+        let expected = try canonicalJSON(Data(contentsOf: referenceURL))
+        for path in ["Sources/RollpickApp/EmbeddedRubric.swift", "Sources/RollpickCLIKit/DefaultRubric.swift"] {
+            let source = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+            let pieces = source.components(separatedBy: "#\"\"\"\n")
+            let embedded = try #require(pieces.count == 2 ? pieces.last : nil, "Expected one embedded rubric in \(path)")
+            let ending = try #require(embedded.range(of: "\n\"\"\"#"), "Unterminated embedded rubric in \(path)")
+            let actual = try canonicalJSON(Data(embedded[..<ending.lowerBound].utf8))
+            #expect(actual == expected, "Default rubric drift in \(path)")
+        }
+    }
+
+    private func canonicalJSON(_ data: Data) throws -> Data {
+        try JSONSerialization.data(
+            withJSONObject: JSONSerialization.jsonObject(with: data),
+            options: [.sortedKeys]
+        )
+    }
+
     @Test func defaultPhotographyRubricDecodes() throws {
         let rubric = try loadDefaultRubric()
 
