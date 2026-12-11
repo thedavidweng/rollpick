@@ -14,7 +14,7 @@ enum AppDecisionsProvider: String, CaseIterable, Sendable {
         case .openRouter:
             "OpenRouter"
         case .systemOne:
-            "Custom System One"
+            "Custom Endpoint"
         }
     }
 
@@ -199,7 +199,7 @@ enum APIKeyStore {
         provider: AppDecisionsProvider = .google,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        provider.environmentKeys.contains { normalized(environment[$0]) != nil }
+        provider.environmentKeys.contains { hasEnvironmentKey(named: $0, environment: environment) }
     }
 
     static func hasKeychainKey(provider: AppDecisionsProvider = .google) -> Bool {
@@ -234,7 +234,14 @@ enum APIKeyStore {
         }
     }
 
-    private static func keychainKey(provider: AppDecisionsProvider) -> String? {
+    static func hasEnvironmentKey(
+        named name: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        normalized(environment[name]) != nil
+    }
+
+    static func keychainKey(provider: AppDecisionsProvider) -> String? {
         var query = baseQuery(provider: provider)
         query[kSecReturnData] = true
         query[kSecMatchLimit] = kSecMatchLimitOne

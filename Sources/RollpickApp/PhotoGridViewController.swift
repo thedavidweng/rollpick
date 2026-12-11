@@ -58,15 +58,11 @@ final class DropContainerView: NSView {
 final class DashedBorderView: NSView {
     private let dashedLayer = CAShapeLayer()
 
-    var isHighlighted = false {
-        didSet { updateColors() }
-    }
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        dashedLayer.lineWidth = 1.4
-        dashedLayer.lineDashPattern = [7, 5]
+        dashedLayer.lineWidth = 2
+        dashedLayer.lineDashPattern = [8, 5]
         layer?.addSublayer(dashedLayer)
         updateColors()
     }
@@ -81,8 +77,8 @@ final class DashedBorderView: NSView {
         dashedLayer.frame = bounds
         dashedLayer.path = CGPath(
             roundedRect: bounds.insetBy(dx: 1, dy: 1),
-            cornerWidth: 14,
-            cornerHeight: 14,
+            cornerWidth: 12,
+            cornerHeight: 12,
             transform: nil
         )
     }
@@ -94,11 +90,8 @@ final class DashedBorderView: NSView {
 
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            dashedLayer.strokeColor = (isHighlighted ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor).cgColor
-            dashedLayer.fillColor = isHighlighted
-                ? NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
-                : NSColor.clear.cgColor
-            dashedLayer.lineWidth = isHighlighted ? 2.4 : 1.4
+            dashedLayer.strokeColor = NSColor.controlAccentColor.cgColor
+            dashedLayer.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor
         }
     }
 }
@@ -199,10 +192,24 @@ final class RollpickCollectionView: NSCollectionView {
 }
 
 enum GridPreferences {
-    private static let autoAdvanceKey = "RollpickAutoAdvance"
+    static let autoAdvanceKey = "RollpickAutoAdvance"
+    static let thumbnailSizeKey = "RollpickThumbnailSize"
+    static let thumbnailSizes: [CGFloat] = [120, 160, 200, 260, 340]
+
+    static func registerDefaults() {
+        UserDefaults.standard.register(defaults: [autoAdvanceKey: true, thumbnailSizeKey: 160])
+    }
+
+    static var thumbnailSize: CGFloat {
+        get {
+            let stored = CGFloat(UserDefaults.standard.integer(forKey: thumbnailSizeKey))
+            return thumbnailSizes.contains(stored) ? stored : 160
+        }
+        set { UserDefaults.standard.set(Int(newValue), forKey: thumbnailSizeKey) }
+    }
 
     static var autoAdvance: Bool {
-        get { UserDefaults.standard.object(forKey: autoAdvanceKey) as? Bool ?? true }
+        get { UserDefaults.standard.bool(forKey: autoAdvanceKey) }
         set { UserDefaults.standard.set(newValue, forKey: autoAdvanceKey) }
     }
 }
@@ -216,9 +223,12 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     private let layout = NSCollectionViewFlowLayout()
     private let dropZoneView = DashedBorderView()
     private let messageView = GridMessageView()
+    private let welcomeStack = NSStackView()
+    private let recentStack = NSStackView()
     private var rows: [PhotoGridRow] = []
     private var columnCount = 3
     private var loadingFolderName: String?
+    private var thumbnailSizeObservation: NSKeyValueObservation?
 
     var onOpenFolder: (@MainActor (URL) -> Void)?
     var onOpenFolderRequested: (@MainActor () -> Void)?
@@ -246,9 +256,9 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         }
         view = containerView
 
-        layout.minimumInteritemSpacing = 10
-        layout.minimumLineSpacing = 10
-        layout.sectionInset = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        layout.minimumInteritemSpacing = 4
+        layout.minimumLineSpacing = 6
+        layout.sectionInset = NSEdgeInsets(top: 10, left: 14, bottom: 14, right: 14)
         collectionView.collectionViewLayout = layout
         collectionView.dataSource = self
         collectionView.delegate = self
@@ -288,6 +298,12 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     override func viewDidLoad() {
         super.viewDidLoad()
         refresh()
+        // The Settings window changes the thumbnail size through user defaults.
+        thumbnailSizeObservation = UserDefaults.standard.observe(\.RollpickThumbnailSize) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.layout.invalidateLayout()
+            }
+        }
     }
 
     override func viewDidLayout() {
@@ -360,6 +376,26 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         updateQuickLookItems()
     }
 
+    /// Steps through `GridPreferences.thumbnailSizes`; returns false at either end.
+    @discardableResult
+    func zoomThumbnails(by step: Int) -> Bool {
+        let sizes = GridPreferences.thumbnailSizes
+        guard let index = sizes.firstIndex(of: GridPreferences.thumbnailSize),
+            sizes.indices.contains(index + step)
+        else {
+            return false
+        }
+        GridPreferences.thumbnailSize = sizes[index + step]
+        layout.invalidateLayout()
+        if let indexPath = collectionView.selectionIndexPaths.first {
+            collectionView.scrollToItems(at: [indexPath], scrollPosition: .centeredVertically)
+        }
+        return true
+    }
+
+    var canZoomIn: Bool { GridPreferences.thumbnailSize != GridPreferences.thumbnailSizes.last }
+    var canZoomOut: Bool { GridPreferences.thumbnailSize != GridPreferences.thumbnailSizes.first }
+
     func selectFilter(index: Int) {
         guard let filter = CullSessionStore.Filter(rawValue: index) else {
             return
@@ -410,68 +446,115 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
 
     private func configureDropZone() {
         dropZoneView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(dropZoneView)
+        dropZoneView.isHidden = true
+        view.addSubview(dropZoneView, positioned: .above, relativeTo: nil)
 
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        dropZoneView.addSubview(stack)
+        welcomeStack.orientation = .vertical
+        welcomeStack.alignment = .centerX
+        welcomeStack.spacing = 6
+        welcomeStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(welcomeStack)
 
         let symbolView = NSImageView()
-        let symbol = NSImage(systemSymbolName: "photo.stack", accessibilityDescription: nil)
-        symbolView.image = symbol?.withSymbolConfiguration(.init(pointSize: 42, weight: .regular))
-        symbolView.contentTintColor = .tertiaryLabelColor
-        stack.addArrangedSubview(symbolView)
+        symbolView.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 52, weight: .light).applying(.preferringHierarchical()))
+        symbolView.contentTintColor = .secondaryLabelColor
+        welcomeStack.addArrangedSubview(symbolView)
+        welcomeStack.setCustomSpacing(14, after: symbolView)
 
-        let title = NSTextField(labelWithString: "Drop a Photo Folder Here")
-        title.font = .systemFont(ofSize: 19, weight: .semibold)
-        title.alignment = .center
-        stack.addArrangedSubview(title)
+        let title = NSTextField(labelWithString: "Open a Folder to Start Culling")
+        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        welcomeStack.addArrangedSubview(title)
 
         let subtitle = NSTextField(
-            wrappingLabelWithString: "RAW, JPEG, and HEIF files stay where they are. Rollpick only writes ratings and tags when you choose Apply."
+            wrappingLabelWithString: "Rollpick reads RAW, JPEG, and HEIF files where they are. Nothing on disk changes until you choose Apply."
         )
-        subtitle.font = .systemFont(ofSize: 12)
+        subtitle.font = .systemFont(ofSize: 13)
         subtitle.textColor = .secondaryLabelColor
         subtitle.alignment = .center
-        subtitle.preferredMaxLayoutWidth = 340
-        stack.addArrangedSubview(subtitle)
+        subtitle.preferredMaxLayoutWidth = 360
+        welcomeStack.addArrangedSubview(subtitle)
+        welcomeStack.setCustomSpacing(18, after: subtitle)
 
-        let openButton = NSButton(title: "Open Folder…", target: self, action: #selector(openFolderButtonClicked(_:)))
-        openButton.bezelStyle = .rounded
+        let openButton = NSButton(title: "Choose Folder…", target: self, action: #selector(openFolderButtonClicked(_:)))
         openButton.controlSize = .large
         openButton.keyEquivalent = "\r"
-        openButton.toolTip = "Open Folder… (⌘O)"
-        stack.setCustomSpacing(14, after: subtitle)
-        stack.addArrangedSubview(openButton)
+        openButton.toolTip = "Choose a folder of photos (⌘O)"
+        welcomeStack.addArrangedSubview(openButton)
+
+        let dragHint = NSTextField(labelWithString: "or drag a folder into this window")
+        dragHint.font = .systemFont(ofSize: 11)
+        dragHint.textColor = .tertiaryLabelColor
+        welcomeStack.addArrangedSubview(dragHint)
+        welcomeStack.setCustomSpacing(28, after: dragHint)
+
+        recentStack.orientation = .vertical
+        recentStack.alignment = .leading
+        recentStack.spacing = 2
+        welcomeStack.addArrangedSubview(recentStack)
 
         NSLayoutConstraint.activate([
-            dropZoneView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            dropZoneView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            dropZoneView.widthAnchor.constraint(equalToConstant: 430),
-            dropZoneView.heightAnchor.constraint(equalToConstant: 260),
+            dropZoneView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            dropZoneView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            dropZoneView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            dropZoneView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
 
-            stack.centerXAnchor.constraint(equalTo: dropZoneView.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: dropZoneView.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: dropZoneView.leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: dropZoneView.trailingAnchor, constant: -28),
+            welcomeStack.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            welcomeStack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -12),
+            welcomeStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            welcomeStack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
     }
 
-    private func setDropTargeted(_ targeted: Bool) {
-        dropZoneView.isHighlighted = targeted
-        if store.rootURL != nil, loadingFolderName == nil {
-            view.layer?.borderWidth = targeted ? 3 : 0
-            view.layer?.borderColor = NSColor.controlAccentColor.cgColor
+    /// Up to four recently opened folders that still exist, as one-click shortcuts on the welcome screen.
+    private func reloadRecentFolders() {
+        recentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let recents = NSDocumentController.shared.recentDocumentURLs
+            .filter { (try? $0.checkResourceIsReachable()) == true }
+            .prefix(4)
+        guard !recents.isEmpty else {
+            recentStack.isHidden = true
+            return
+        }
+        recentStack.isHidden = false
+        let header = NSTextField(labelWithString: "Recent")
+        header.font = .systemFont(ofSize: 11, weight: .semibold)
+        header.textColor = .secondaryLabelColor
+        recentStack.addArrangedSubview(header)
+        recentStack.setCustomSpacing(6, after: header)
+        for url in recents {
+            let button = NSButton(title: url.lastPathComponent, target: self, action: #selector(recentFolderClicked(_:)))
+            button.isBordered = false
+            button.image = NSWorkspace.shared.icon(forFile: url.path)
+            button.image?.size = NSSize(width: 16, height: 16)
+            button.imagePosition = .imageLeading
+            button.imageHugsTitle = true
+            button.contentTintColor = .controlAccentColor
+            button.toolTip = (url.path as NSString).abbreviatingWithTildeInPath
+            button.identifier = NSUserInterfaceItemIdentifier(url.path)
+            button.setAccessibilityLabel("Open recent folder \(url.lastPathComponent)")
+            recentStack.addArrangedSubview(button)
         }
     }
 
+    @objc private func recentFolderClicked(_ sender: NSButton) {
+        guard let path = sender.identifier?.rawValue else {
+            return
+        }
+        onOpenFolder?(URL(fileURLWithPath: path, isDirectory: true))
+    }
+
+    private func setDropTargeted(_ targeted: Bool) {
+        dropZoneView.isHidden = !targeted
+    }
+
     private func updateEmptyState() {
-        view.wantsLayer = true
         let hasFolder = store.rootURL != nil
-        dropZoneView.isHidden = hasFolder || loadingFolderName != nil
+        let showsWelcome = !hasFolder && loadingFolderName == nil
+        if showsWelcome, welcomeStack.isHidden || recentStack.arrangedSubviews.isEmpty {
+            reloadRecentFolders()
+        }
+        welcomeStack.isHidden = !showsWelcome
         scrollView.isHidden = loadingFolderName != nil
 
         if let loadingFolderName {
@@ -652,13 +735,21 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         let width = max(320, collectionView.bounds.width)
         let horizontalInsets = layout.sectionInset.left + layout.sectionInset.right
         let spacing = layout.minimumInteritemSpacing
-        let desiredColumns = max(2, Int((width - horizontalInsets + spacing) / 230))
+        let desiredColumns = max(2, Int((width - horizontalInsets + spacing) / (GridPreferences.thumbnailSize + spacing)))
         columnCount = desiredColumns
         let itemWidth = floor((width - horizontalInsets - spacing * CGFloat(desiredColumns - 1)) / CGFloat(desiredColumns))
-        return NSSize(width: max(150, itemWidth), height: max(178, itemWidth * 0.78 + 34))
+        // Square thumbnail inset by 5 pt per side, then the filename row.
+        return NSSize(width: itemWidth, height: itemWidth - 10 + 5 + 6 + PhotoGridItem.captionHeight + 4)
     }
 
     @objc private func openFolderButtonClicked(_ sender: Any?) {
         onOpenFolderRequested?()
+    }
+}
+
+extension UserDefaults {
+    /// KVO-observable mirror of `GridPreferences.thumbnailSizeKey`.
+    @objc dynamic var RollpickThumbnailSize: Int {
+        integer(forKey: GridPreferences.thumbnailSizeKey)
     }
 }

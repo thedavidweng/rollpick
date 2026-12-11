@@ -16,11 +16,11 @@ enum MainWindowError: LocalizedError {
 @MainActor
 final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation, NSToolbarItemValidation {
     private enum ToolbarItemID {
-        static let open = NSToolbarItem.Identifier("rollpick.open")
         static let filter = NSToolbarItem.Identifier("rollpick.filter")
         static let scan = NSToolbarItem.Identifier("rollpick.scan")
         static let progress = NSToolbarItem.Identifier("rollpick.progress")
         static let apply = NSToolbarItem.Identifier("rollpick.apply")
+        static let inspector = NSToolbarItem.Identifier("rollpick.inspector")
     }
 
     private let store: CullSessionStore
@@ -30,15 +30,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private let filterControl = NSSegmentedControl()
     private let scanProgressIndicator = NSProgressIndicator()
     private let statusBar = StatusBarView()
+    private lazy var statusBarHeight = statusBar.heightAnchor.constraint(equalToConstant: 30)
     private let reportQueue = DispatchQueue(label: "rollpick.report-save", qos: .utility)
     private var scanToolbarItem: NSToolbarItem?
+    /// Hidden while idle so it leaves no empty space beside the other toolbar items.
+    private var progressToolbarItem: NSToolbarItem?
     private var answerCache: SQLiteAnswerCache?
     private var answerCacheURL: URL?
     private var folderLoadTask: Task<Void, Never>?
     private var cullTask: Task<Void, Never>?
     private var reportSaveTask: Task<Void, Never>?
     private var activeApplySheet: ApplySheetController?
-    private var activeAPIKeySheet: APIKeySheetController?
+    private var activeProviderSheet: ProviderSetupSheetController?
     private var activeShortcutsHUD: KeyboardShortcutsHUDController?
     private var folderLoadGeneration = 0
     private var cullGeneration = 0
@@ -46,6 +49,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private var isRunningCull = false
     private var launchRubricNotice: String?
     private var lastScanProgress: CullEngine.Progress?
+    private var inspectorWasToggledByUser = false
 
     init() {
         let rubricResolution = RubricSettingsStore.loadActive()
@@ -56,11 +60,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1_160, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "Rollpick"
+        window.toolbarStyle = .unified
         window.minSize = NSSize(width: 900, height: 560)
         window.setFrameAutosaveName("RollpickMainWindow")
         if !window.setFrameUsingName("RollpickMainWindow") {
@@ -83,11 +88,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private func configureSplitView() {
         let gridItem = NSSplitViewItem(viewController: gridController)
         gridItem.minimumThickness = 520
-        let inspectorItem = NSSplitViewItem(viewController: inspectorController)
-        inspectorItem.minimumThickness = 300
+        let inspectorItem = NSSplitViewItem(inspectorWithViewController: inspectorController)
+        inspectorItem.minimumThickness = 280
         inspectorItem.maximumThickness = 420
-        inspectorItem.canCollapse = true
-        inspectorItem.holdingPriority = .defaultHigh
+        // Nothing to inspect until a folder is open.
+        inspectorItem.isCollapsed = true
         splitViewController.addSplitViewItem(gridItem)
         splitViewController.addSplitViewItem(inspectorItem)
         splitViewController.splitView.autosaveName = "RollpickMainSplit"
@@ -110,8 +115,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             statusBar.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             statusBar.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: 30),
+            statusBarHeight,
         ])
+
         window?.contentViewController = containerController
     }
 
@@ -131,12 +137,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         scanProgressIndicator.style = .bar
         scanProgressIndicator.controlSize = .small
         scanProgressIndicator.isIndeterminate = true
-        scanProgressIndicator.isHidden = true
         scanProgressIndicator.widthAnchor.constraint(equalToConstant: 110).isActive = true
 
         let toolbar = NSToolbar(identifier: NSToolbar.Identifier("rollpick.main"))
         toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
+        toolbar.centeredItemIdentifiers = [ToolbarItemID.filter]
+        toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window?.toolbar = toolbar
     }
@@ -169,6 +175,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     func finishLaunching() {
+        // The split view restores its saved layout; with no folder there is nothing to inspect.
+        if store.rootURL == nil {
+            splitViewController.splitViewItems.last?.isCollapsed = true
+        }
         updateChrome()
         if let launchRubricNotice {
             statusBar.showNotice(launchRubricNotice)
@@ -239,6 +249,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                 }
                 self.store.filter = .all
                 self.store.loadFolder(rootURL: rootURL, assets: assets)
+                if !self.inspectorWasToggledByUser {
+                    self.splitViewController.splitViewItems.last?.animator().isCollapsed = false
+                }
                 self.window?.title = rootURL.lastPathComponent
                 self.window?.representedURL = rootURL
                 NSDocumentController.shared.noteNewRecentDocumentURL(rootURL)
@@ -294,12 +307,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         do {
             endpointURL = try APISettingsStore.endpointURL(provider: provider)
         } catch {
-            presentAPIKeySheet(reason: "The saved endpoint is not valid. Fix it to run AI Cull.", resumesScan: true)
+            presentProviderSetup(message: "The saved endpoint isn’t a valid URL. Fix it under Advanced to run AI Cull.")
             return
         }
         let apiKey = APIKeyStore.resolvedKey(provider: provider) ?? ""
         if apiKey.isEmpty, !APISettingsStore.allowsEmptyKey(provider: provider, endpointURL: endpointURL) {
-            presentAPIKeySheet(reason: "AI Cull needs an API key for \(provider.title). It starts as soon as you save one.", resumesScan: true)
+            presentProviderSetup()
             return
         }
         do {
@@ -416,28 +429,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         }
     }
 
-    func presentAPIKeySheet(reason: String? = nil, resumesScan: Bool = false) {
-        guard let window else {
+    /// Shown when AI Cull needs a provider; the cull starts as soon as the user connects one.
+    func presentProviderSetup(message: String? = nil) {
+        guard let window, window.attachedSheet == nil else {
             return
         }
-        let sheet = APIKeySheetController()
-        sheet.reason = reason
-        activeAPIKeySheet = sheet
-        sheet.present(under: window) { [weak self, weak sheet] in
-            guard let self, resumesScan, sheet?.isPresented == false, self.isAPIConfigured else {
-                return
+        let sheet = ProviderSetupSheetController(rubricModel: store.rubric.model, photoCount: store.assets.count)
+        sheet.message = message
+        activeProviderSheet = sheet
+        sheet.present(under: window) { [weak self] started in
+            self?.activeProviderSheet = nil
+            if started {
+                self?.runAICull()
             }
-            self.runAICull()
         }
-    }
-
-    private var isAPIConfigured: Bool {
-        let provider = APISettingsStore.provider
-        guard let endpointURL = try? APISettingsStore.endpointURL(provider: provider) else {
-            return false
-        }
-        return APIKeyStore.resolvedKey(provider: provider) != nil
-            || APISettingsStore.allowsEmptyKey(provider: provider, endpointURL: endpointURL)
     }
 
     func chooseCustomRubric() {
@@ -498,6 +503,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return
         }
         item.animator().isCollapsed.toggle()
+        inspectorWasToggledByUser = true
     }
 
     // MARK: - Menu and toolbar commands
@@ -526,16 +532,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         resetToDefaultRubric()
     }
 
-    @objc func showSettingsAction(_ sender: Any?) {
-        presentAPIKeySheet()
-    }
-
     @objc func showKeyboardShortcutsAction(_ sender: Any?) {
         presentKeyboardShortcuts()
     }
 
     @objc func filterAction(_ sender: NSMenuItem) {
         gridController.selectFilter(index: sender.tag)
+    }
+
+    @objc func zoomInAction(_ sender: Any?) {
+        gridController.zoomThumbnails(by: 1)
+    }
+
+    @objc func zoomOutAction(_ sender: Any?) {
+        gridController.zoomThumbnails(by: -1)
     }
 
     @objc func toggleInspectorPaneAction(_ sender: Any?) {
@@ -600,6 +610,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case #selector(filterAction(_:)):
             menuItem.state = store.filter.rawValue == menuItem.tag ? .on : .off
             return store.rootURL != nil
+        case #selector(zoomInAction(_:)):
+            return store.rootURL != nil && gridController.canZoomIn
+        case #selector(zoomOutAction(_:)):
+            return store.rootURL != nil && gridController.canZoomOut
         case #selector(toggleInspectorPaneAction(_:)):
             menuItem.title = splitViewController.splitViewItems.last?.isCollapsed == true ? "Show Inspector" : "Hide Inspector"
             return true
@@ -650,6 +664,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         updateWindowSubtitle()
         updateScanToolbarItem()
         updateStatusBar()
+        // State can change without an event (a cull finishing), so don't wait for AppKit's next pass.
+        window?.toolbar?.validateVisibleItems()
     }
 
     private func updateFilterControl() {
@@ -666,7 +682,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         if isLoadingFolder {
             window?.subtitle = "Reading folder…"
         } else if isRunningCull {
-            window?.subtitle = lastScanProgress.map { "AI Cull \($0.completed) of \($0.total)" } ?? "Starting AI Cull…"
+            window?.subtitle = lastScanProgress.map {
+                // Every photo is scored; the engine is comparing frames within bursts.
+                $0.completed >= $0.total ? "Comparing bursts…" : "Culling \($0.completed) of \($0.total)"
+            } ?? "Starting AI Cull…"
         } else if store.rootURL != nil {
             window?.subtitle = "\(store.assets.count) photos"
         } else {
@@ -680,7 +699,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         }
         scanToolbarItem.label = isRunningCull ? "Stop" : "AI Cull"
         scanToolbarItem.image = NSImage(
-            systemSymbolName: isRunningCull ? "stop.circle" : "sparkles",
+            systemSymbolName: isRunningCull ? "stop.fill" : "sparkles",
             accessibilityDescription: isRunningCull ? "Stop AI Cull" : "Run AI Cull"
         )
         scanToolbarItem.toolTip = isRunningCull
@@ -698,6 +717,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         } else {
             statusBar.setSummary(isLoadingFolder ? "Reading folder…" : "No folder open")
         }
+        // The welcome screen already says what to do; the status bar returns with a folder.
+        statusBar.isHidden = store.rootURL == nil && !isLoadingFolder
+        statusBarHeight.constant = statusBar.isHidden ? 0 : 30
 
         if isRunningCull {
             statusBar.setStatus(lastScanProgress.map(scanProgressText) ?? "Preparing AI Cull…")
@@ -759,7 +781,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return
         }
         lastScanProgress = progress
-        scanProgressIndicator.isIndeterminate = false
+        scanProgressIndicator.isIndeterminate = progress.completed >= progress.total
         scanProgressIndicator.maxValue = Double(max(1, progress.total))
         scanProgressIndicator.doubleValue = Double(progress.completed)
         updateWindowSubtitle()
@@ -767,7 +789,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     private func showProgress(indeterminate: Bool) {
-        scanProgressIndicator.isHidden = false
+        progressToolbarItem?.isHidden = false
         scanProgressIndicator.isIndeterminate = indeterminate
         scanProgressIndicator.startAnimation(nil)
     }
@@ -797,7 +819,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return
         }
         scanProgressIndicator.stopAnimation(nil)
-        scanProgressIndicator.isHidden = true
+        progressToolbarItem?.isHidden = true
     }
 
     // MARK: - Persistence
@@ -881,13 +903,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return
         }
         let alert = NSAlert()
-        alert.messageText = "AI Cull stopped with an error"
-        alert.informativeText = "\(error.localizedDescription)\n\nAnswers received before the error are cached. Check your API settings, then run AI Cull again."
+        alert.messageText = "AI Cull Stopped"
+        alert.informativeText = "\(error.localizedDescription)\n\nPhotos scored before this are saved, so the next run continues where this one stopped."
         alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "API Settings…")
+        alert.addButton(withTitle: "Check Provider…")
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertSecondButtonReturn {
-                self?.presentAPIKeySheet(resumesScan: true)
+                self?.presentProviderSetup(message: "AI Cull stopped: \(error.localizedDescription) Check the key or pick another provider, then continue.")
             }
         }
     }
@@ -916,13 +938,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
-            ToolbarItemID.open,
-            .flexibleSpace,
             ToolbarItemID.filter,
             .flexibleSpace,
             ToolbarItemID.progress,
-            ToolbarItemID.scan,
             ToolbarItemID.apply,
+            ToolbarItemID.scan,
+            .inspectorTrackingSeparator,
+            ToolbarItemID.inspector,
         ]
     }
 
@@ -935,28 +957,40 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
+        if itemIdentifier == .inspectorTrackingSeparator {
+            return NSTrackingSeparatorToolbarItem(
+                identifier: itemIdentifier,
+                splitView: splitViewController.splitView,
+                dividerIndex: 0
+            )
+        }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         switch itemIdentifier {
-        case ToolbarItemID.open:
-            item.label = "Open"
-            item.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Open Folder")
-            item.toolTip = "Open a photo folder (⌘O)"
-            item.target = self
-            item.action = #selector(openFolderAction(_:))
         case ToolbarItemID.filter:
             item.label = "Show"
             item.view = filterControl
         case ToolbarItemID.scan:
             item.target = self
             item.action = #selector(toggleAICullAction(_:))
+            if #available(macOS 26.0, *) {
+                item.style = .prominent
+            }
             scanToolbarItem = item
             updateScanToolbarItem()
+        case ToolbarItemID.inspector:
+            item.label = "Inspector"
+            item.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Inspector")
+            item.toolTip = "Show or hide the inspector (⌥⌘I)"
+            item.target = self
+            item.action = #selector(toggleInspectorPaneAction(_:))
         case ToolbarItemID.progress:
-            item.label = ""
+            item.label = "Progress"
             item.view = scanProgressIndicator
+            item.isHidden = !(isLoadingFolder || isRunningCull)
+            progressToolbarItem = item
         case ToolbarItemID.apply:
             item.label = "Apply"
-            item.image = NSImage(systemSymbolName: "square.and.arrow.down.on.square", accessibilityDescription: "Apply Outputs")
+            item.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Apply Outputs")
             item.toolTip = "Write ratings and tags as XMP, Finder tags, or Photos ratings (⌘⇧A). You preview every change first."
             item.target = self
             item.action = #selector(applyOutputsAction(_:))

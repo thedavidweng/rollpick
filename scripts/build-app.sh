@@ -35,6 +35,11 @@ mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 cp "$APP_BINARY" "$APP_PATH/Contents/MacOS/RollpickApp"
 cp "$CLI_BINARY" "$APP_PATH/Contents/MacOS/rollpick"
 xcrun strip -S -x "$APP_PATH/Contents/MacOS/RollpickApp" "$APP_PATH/Contents/MacOS/rollpick"
+# SwiftPM records the deployment target as the SDK version, which keeps AppKit in its
+# pre-macOS 26 compatibility appearance. Record the SDK the app was built with instead.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+xcrun vtool -set-build-version macos 15.0 "$SDK_VERSION" -replace \
+  -output "$APP_PATH/Contents/MacOS/RollpickApp" "$APP_PATH/Contents/MacOS/RollpickApp"
 
 rm -rf "$ICON_WORK"
 mkdir -p "$ICON_WORK"
