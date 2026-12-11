@@ -64,6 +64,16 @@ struct TriageCommandLogicTests {
         #expect(object?["burstGroupID"] is NSNull)
     }
 
+    @Test func showJSONEncodesMissingOverrideAsNull() throws {
+        let evaluation = makeEvaluation(stem: "frame-a", verdict: .pick, starRating: 4, weightedScore: 0.9)
+        let output = TriageShowOutput(stem: "frame-a", effective: evaluation, ai: evaluation, manualOverride: nil)
+
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(output)) as? [String: Any]
+
+        #expect(object?.keys.contains("override") == true)
+        #expect(object?["override"] is NSNull)
+    }
+
     @Test func markWritesAllStemsAtomicallyAndFolderInputResolvesSessionReport() throws {
         let rootURL = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -167,6 +177,19 @@ struct TriageCommandLogicTests {
         saved = try SessionReportStore.load(url: reportURL)
         #expect(saved.thresholds?.pickMinScore == 0.62)
         #expect(saved.manualOverrides?["frame-a"]?.verdict == .reject)
+    }
+
+    @Test func reportAcceptsAndWritesAnEmptySession() throws {
+        let rootURL = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        try writeSession(rootURL: rootURL, baseEvaluations: [])
+        let parsed = try RollpickCommand.parseAsRoot(["report", rootURL.path, "--pick-min", "0.7", "--write"])
+
+        try CLICommands.report(try #require(parsed as? ReportCommand))
+
+        let saved = try SessionReportStore.load(url: SessionReportStore.reportURL(for: rootURL))
+        #expect(saved.evaluations.isEmpty)
+        #expect(saved.thresholds?.pickMinScore == 0.7)
     }
 
     @Test func applyReportLoaderUsesEffectiveEvaluationsFromPersistedSession() throws {
