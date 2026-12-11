@@ -43,6 +43,10 @@ struct RollpickCommand: AsyncParsableCommand {
         subcommands: [
             ScanCommand.self,
             ReportCommand.self,
+            ListCommand.self,
+            ShowCommand.self,
+            MarkCommand.self,
+            BurstCommand.self,
             ApplyCommand.self,
             EvalCommand.self,
             BenchCommand.self,
@@ -114,7 +118,7 @@ struct RollpickCommand: AsyncParsableCommand {
         guard arguments.contains("--json"), let command = arguments.first else {
             return false
         }
-        if ["scan", "report", "apply", "eval", "bench"].contains(command) {
+        if ["scan", "report", "list", "show", "mark", "burst", "apply", "eval", "bench"].contains(command) {
             return true
         }
         return command == "rubric" && arguments.dropFirst().first == "validate"
