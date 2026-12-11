@@ -58,11 +58,16 @@ final class ThumbnailCache {
     private let limiter = ThumbnailFetchLimiter(permits: 4)
 
     init() {
-        cache.countLimit = 1_200
+        // Decoded bytes, so a few full-size viewer renditions cannot crowd out every grid thumbnail.
+        cache.totalCostLimit = 600 * 1_024 * 1_024
+    }
+
+    func cachedImage(for url: URL, maximumPixelSize: Int) -> NSImage? {
+        cache.object(forKey: Self.key(url, maximumPixelSize))
     }
 
     func image(for url: URL, maximumPixelSize: Int = 512) async -> NSImage? {
-        let key = "\(maximumPixelSize):\(url.path)" as NSString
+        let key = Self.key(url, maximumPixelSize)
         if let cached = cache.object(forKey: key) {
             return cached
         }
@@ -75,7 +80,11 @@ final class ThumbnailCache {
         }
         let size = NSSize(width: fetched.image.width, height: fetched.image.height)
         let image = NSImage(cgImage: fetched.image, size: size)
-        cache.setObject(image, forKey: key)
+        cache.setObject(image, forKey: key, cost: fetched.image.bytesPerRow * fetched.image.height)
         return image
+    }
+
+    private static func key(_ url: URL, _ maximumPixelSize: Int) -> NSString {
+        "\(maximumPixelSize):\(url.path)" as NSString
     }
 }

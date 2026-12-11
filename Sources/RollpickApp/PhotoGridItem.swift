@@ -9,7 +9,10 @@ final class PhotoGridItem: NSCollectionViewItem {
 
     private var thumbnailCache: ThumbnailCache { .shared }
     private let selectionRing = NSView()
+    /// Square slot that keeps the grid aligned; `photoView` sits inside it at the photo's own aspect ratio.
+    private let slotView = NSView()
     private let photoView = NSView()
+    private var aspectConstraint: NSLayoutConstraint?
     private let placeholderView = NSImageView()
     private let verdictBadge = NSImageView()
     private let starsLabel = NSTextField(labelWithString: "")
@@ -24,6 +27,9 @@ final class PhotoGridItem: NSCollectionViewItem {
         rootView.onAppearanceChange = { [weak self] in
             self?.updateSelectionAppearance()
         }
+        rootView.onAccessibilityPress = { [weak self] in
+            self?.onActivate?()
+        }
         view = rootView
 
         selectionRing.wantsLayer = true
@@ -33,12 +39,15 @@ final class PhotoGridItem: NSCollectionViewItem {
         selectionRing.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(selectionRing)
 
+        slotView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(slotView)
+
         photoView.wantsLayer = true
-        photoView.layer?.cornerRadius = 5
+        photoView.layer?.cornerRadius = 4
         photoView.layer?.masksToBounds = true
         photoView.layer?.contentsGravity = .resizeAspectFill
         photoView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(photoView)
+        slotView.addSubview(photoView)
 
         placeholderView.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 24, weight: .light))
@@ -56,13 +65,12 @@ final class PhotoGridItem: NSCollectionViewItem {
             badge.textColor = .white
             badge.alignment = .center
             badge.wantsLayer = true
-            badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+            badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.5).cgColor
             badge.layer?.cornerRadius = 8
             badge.layer?.masksToBounds = true
             badge.translatesAutoresizingMaskIntoConstraints = false
             photoView.addSubview(badge)
         }
-        starsLabel.textColor = .systemYellow
 
         captionLabel.font = .systemFont(ofSize: 11)
         captionLabel.textColor = .secondaryLabelColor
@@ -75,11 +83,22 @@ final class PhotoGridItem: NSCollectionViewItem {
         captionBackground.addSubview(captionLabel)
         view.addSubview(captionBackground)
 
+        let fillWidth = photoView.widthAnchor.constraint(equalTo: slotView.widthAnchor)
+        fillWidth.priority = .defaultHigh
+        let fillHeight = photoView.heightAnchor.constraint(equalTo: slotView.heightAnchor)
+        fillHeight.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            photoView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
-            photoView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
-            photoView.topAnchor.constraint(equalTo: view.topAnchor, constant: 5),
-            photoView.heightAnchor.constraint(equalTo: photoView.widthAnchor),
+            slotView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
+            slotView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
+            slotView.topAnchor.constraint(equalTo: view.topAnchor, constant: 5),
+            slotView.heightAnchor.constraint(equalTo: slotView.widthAnchor),
+
+            photoView.centerXAnchor.constraint(equalTo: slotView.centerXAnchor),
+            photoView.centerYAnchor.constraint(equalTo: slotView.centerYAnchor),
+            photoView.widthAnchor.constraint(lessThanOrEqualTo: slotView.widthAnchor),
+            photoView.heightAnchor.constraint(lessThanOrEqualTo: slotView.heightAnchor),
+            fillWidth,
+            fillHeight,
 
             selectionRing.leadingAnchor.constraint(equalTo: photoView.leadingAnchor, constant: -4),
             selectionRing.trailingAnchor.constraint(equalTo: photoView.trailingAnchor, constant: 4),
@@ -100,7 +119,7 @@ final class PhotoGridItem: NSCollectionViewItem {
             starsLabel.bottomAnchor.constraint(equalTo: photoView.bottomAnchor, constant: -6),
             starsLabel.heightAnchor.constraint(equalToConstant: 16),
 
-            captionBackground.topAnchor.constraint(equalTo: photoView.bottomAnchor, constant: 6),
+            captionBackground.topAnchor.constraint(equalTo: slotView.bottomAnchor, constant: 6),
             captionBackground.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             captionBackground.widthAnchor.constraint(lessThanOrEqualTo: photoView.widthAnchor),
             captionLabel.leadingAnchor.constraint(equalTo: captionBackground.leadingAnchor, constant: 5),
@@ -108,6 +127,21 @@ final class PhotoGridItem: NSCollectionViewItem {
             captionLabel.topAnchor.constraint(equalTo: captionBackground.topAnchor, constant: 1),
             captionLabel.bottomAnchor.constraint(equalTo: captionBackground.bottomAnchor, constant: -1),
         ])
+        setPhotoAspect(3.0 / 2.0)
+    }
+
+    /// Called when VoiceOver or another assistive app presses this photo.
+    var onActivate: (@MainActor () -> Void)?
+    private(set) var representedStem: String?
+
+    /// The whole frame stays visible so edge problems the AI flags can be checked from the grid.
+    private func setPhotoAspect(_ aspect: CGFloat) {
+        guard aspectConstraint?.multiplier != aspect else {
+            return
+        }
+        aspectConstraint?.isActive = false
+        aspectConstraint = photoView.widthAnchor.constraint(equalTo: photoView.heightAnchor, multiplier: aspect)
+        aspectConstraint?.isActive = true
     }
 
     override func prepareForReuse() {
@@ -115,6 +149,7 @@ final class PhotoGridItem: NSCollectionViewItem {
         thumbnailTask?.cancel()
         thumbnailTask = nil
         currentURL = nil
+        onActivate = nil
         photoView.layer?.contents = nil
         placeholderView.isHidden = false
         isSelected = false
@@ -129,11 +164,12 @@ final class PhotoGridItem: NSCollectionViewItem {
     func configure(row: PhotoGridRow) {
         let url = row.asset.primaryFileURL
         currentURL = url
+        representedStem = row.asset.captureStem
         captionLabel.stringValue = row.asset.captureStem
 
         var accessibilityParts = [row.asset.captureStem]
         if let evaluation = row.evaluation {
-            verdictBadge.isHidden = false
+            verdictBadge.isHidden = evaluation.verdict == .review
             verdictBadge.image = Self.badgeImage(for: evaluation.verdict)
             verdictBadge.toolTip = verdictTooltip(evaluation)
             let rating = evaluation.starRating
@@ -144,7 +180,7 @@ final class PhotoGridItem: NSCollectionViewItem {
             if rating > 0 {
                 accessibilityParts.append("\(rating) stars")
             }
-            photoView.alphaValue = evaluation.verdict == .reject ? 0.45 : 1
+            photoView.alphaValue = evaluation.verdict == .reject ? 0.4 : 1
         } else {
             verdictBadge.isHidden = true
             starsLabel.isHidden = true
@@ -163,7 +199,7 @@ final class PhotoGridItem: NSCollectionViewItem {
             burstBadge.isHidden = true
         }
         view.setAccessibilityElement(true)
-        view.setAccessibilityRole(.image)
+        view.setAccessibilityRole(.cell)
         view.setAccessibilityLabel(accessibilityParts.joined(separator: ", "))
 
         thumbnailTask?.cancel()
@@ -177,6 +213,9 @@ final class PhotoGridItem: NSCollectionViewItem {
             }
             self.photoView.layer?.contents = image
             self.placeholderView.isHidden = image != nil
+            if let image, image.size.height > 0 {
+                self.setPhotoAspect(image.size.width / image.size.height)
+            }
         }
         updateSelectionAppearance()
     }
@@ -195,6 +234,7 @@ final class PhotoGridItem: NSCollectionViewItem {
 
     private func updateSelectionAppearance() {
         selectionRing.isHidden = !isSelected
+        view.setAccessibilitySelected(isSelected)
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             selectionRing.layer?.borderColor = NSColor.controlAccentColor.cgColor
             photoView.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
@@ -212,14 +252,16 @@ final class PhotoGridItem: NSCollectionViewItem {
         return shadow
     }()
 
+    /// Review is the undecided state, so only picks and rejects carry a badge.
     private static func badgeImage(for verdict: CullVerdict) -> NSImage? {
-        let (symbol, glyph, fill): (String, NSColor, NSColor) = switch verdict {
-        case .pick: ("checkmark.circle.fill", .white, .systemGreen)
-        case .review: ("questionmark.circle.fill", .black, .systemYellow)
-        case .reject: ("xmark.circle.fill", .white, .systemRed)
+        let (symbol, fill): (String, NSColor)
+        switch verdict {
+        case .pick: (symbol, fill) = ("checkmark.circle.fill", .systemGreen)
+        case .reject: (symbol, fill) = ("xmark.circle.fill", .systemRed)
+        case .review: return nil
         }
         let configuration = NSImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
-            .applying(.init(paletteColors: [glyph, fill]))
+            .applying(.init(paletteColors: [.white, fill]))
         return NSImage(systemSymbolName: symbol, accessibilityDescription: verdict.title)?
             .withSymbolConfiguration(configuration)
     }
@@ -229,6 +271,15 @@ final class PhotoGridItem: NSCollectionViewItem {
 @MainActor
 final class AppearanceObservingView: NSView {
     var onAppearanceChange: (@MainActor () -> Void)?
+    var onAccessibilityPress: (@MainActor () -> Void)?
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onAccessibilityPress else {
+            return false
+        }
+        onAccessibilityPress()
+        return true
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

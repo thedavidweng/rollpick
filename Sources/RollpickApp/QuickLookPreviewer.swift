@@ -33,6 +33,13 @@ final class QuickLookPreviewer: NSObject, QLPreviewPanelDataSource, QLPreviewPan
         }
     }
 
+    @MainActor func close() {
+        guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible else {
+            return
+        }
+        panel.close()
+    }
+
     @MainActor func update(items: [URL], selectedIndex: Int) {
         guard let panel = QLPreviewPanel.shared(), panel.isVisible else {
             return
@@ -53,7 +60,7 @@ final class QuickLookPreviewer: NSObject, QLPreviewPanelDataSource, QLPreviewPan
             guard let panel = QLPreviewPanel.shared(), panel.isVisible else {
                 return event
             }
-            if event.keyCode == 53 || (event.keyCode == 49 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty) {
+            if event.keyCode == 53 {
                 panel.close()
                 return nil
             }

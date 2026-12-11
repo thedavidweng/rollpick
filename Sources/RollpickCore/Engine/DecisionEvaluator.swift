@@ -138,7 +138,7 @@ public struct DecisionEvaluator: Sendable {
                 continue
             }
             let confidence = gateConfidences[gate.id] ?? 0
-            let effectiveGateThreshold = effectiveThreshold(for: gate, rubric: rubric, policy: policy)
+            let effectiveGateThreshold = Self.effectiveThreshold(for: gate, rubric: rubric, policy: policy)
             if noul >= effectiveGateThreshold {
                 if confidence >= policy.minConfidence {
                     rejectReasons.append(gate.id)
@@ -198,7 +198,8 @@ public struct DecisionEvaluator: Sendable {
         return (verdict, starRating, colorLabel, rejectReasons)
     }
 
-    private func effectiveThreshold(for gate: NoulQuestionSpec, rubric: RubricConfig, policy: ThresholdPolicy) -> Double {
+    /// The chance at which `gate` rejects a photo under `policy`; the app shows it against each answer.
+    public static func effectiveThreshold(for gate: NoulQuestionSpec, rubric: RubricConfig, policy: ThresholdPolicy) -> Double {
         let policyShift = policy.hardRejectThreshold - rubric.thresholds.hardRejectThreshold
         return min(0.98, max(0, gate.threshold + policyShift))
     }

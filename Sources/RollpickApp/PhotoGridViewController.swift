@@ -179,6 +179,14 @@ final class GridMessageView: NSStackView {
 @MainActor
 final class RollpickCollectionView: NSCollectionView {
     var keyboardHandler: (@MainActor (NSEvent) -> Bool)?
+    var onDoubleClick: (@MainActor () -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        if event.clickCount == 2, !selectionIndexPaths.isEmpty {
+            onDoubleClick?()
+        }
+    }
 
     override var acceptsFirstResponder: Bool {
         true
@@ -223,6 +231,7 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     private let layout = NSCollectionViewFlowLayout()
     private let dropZoneView = DashedBorderView()
     private let messageView = GridMessageView()
+    private let viewer = PhotoViewerView()
     private let welcomeStack = NSStackView()
     private let recentStack = NSStackView()
     private var rows: [PhotoGridRow] = []
@@ -235,6 +244,7 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     var onKeyboardShortcutsRequested: (@MainActor () -> Void)?
     var onSelectionChanged: (@MainActor (PhotoGridRow?) -> Void)?
     var onNotice: (@MainActor (String) -> Void)?
+    var onViewerChanged: (@MainActor (Bool) -> Void)?
 
     init(store: CullSessionStore) {
         self.store = store
@@ -270,6 +280,9 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         collectionView.keyboardHandler = { [weak self] event in
             self?.handleKeyDown(event) ?? false
         }
+        collectionView.onDoubleClick = { [weak self] in
+            self?.setViewerOpen(true)
+        }
         collectionView.setAccessibilityLabel("Photos")
         scrollView.documentView = collectionView
         scrollView.hasVerticalScroller = true
@@ -282,6 +295,13 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         messageView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(messageView)
 
+        viewer.isHidden = true
+        viewer.translatesAutoresizingMaskIntoConstraints = false
+        viewer.onClose = { [weak self] in
+            self?.setViewerOpen(false)
+        }
+        view.addSubview(viewer)
+
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -292,7 +312,49 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
             messageView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             messageView.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             messageView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+
+            viewer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            viewer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            viewer.topAnchor.constraint(equalTo: view.topAnchor),
+            viewer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+    }
+
+    var isViewerOpen: Bool {
+        !viewer.isHidden
+    }
+
+    func toggleViewer() {
+        setViewerOpen(!isViewerOpen)
+    }
+
+    /// Opening needs a selected photo; the grid keeps keyboard focus so every shortcut still applies.
+    func setViewerOpen(_ open: Bool) {
+        let open = open && selectedRow != nil
+        guard open != isViewerOpen else {
+            return
+        }
+        if open {
+            quickLookPreviewer.close()
+            updateViewer()
+        } else {
+            viewer.reset()
+            if let indexPath = collectionView.selectionIndexPaths.first {
+                collectionView.scrollToItems(at: [indexPath], scrollPosition: .centeredVertically)
+            }
+        }
+        viewer.isHidden = !open
+        focusGrid()
+        onViewerChanged?(open)
+    }
+
+    private func updateViewer() {
+        guard let index = selectedIndex else {
+            setViewerOpen(false)
+            return
+        }
+        let neighbors = [index + 1, index - 1].filter(rows.indices.contains).map { rows[$0].asset.primaryFileURL }
+        viewer.show(rows[index], position: index, count: rows.count, neighbors: neighbors)
     }
 
     override func viewDidLoad() {
@@ -656,6 +718,17 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function]).isEmpty else {
             return false
         }
+        if isViewerOpen {
+            switch event.keyCode {
+            case 53, 36, 76:
+                setViewerOpen(false)
+                return true
+            case 125, 126:
+                return true
+            default:
+                break
+            }
+        }
         switch event.keyCode {
         case 123:
             moveSelection(by: -1)
@@ -674,9 +747,6 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
             return true
         case 119:
             moveSelection(by: rows.count)
-            return true
-        case 49:
-            toggleQuickLook()
             return true
         default:
             break
@@ -702,6 +772,9 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
     }
 
     private func notifySelectionChanged() {
+        if isViewerOpen {
+            updateViewer()
+        }
         onSelectionChanged?(selectedRow)
     }
 
@@ -715,6 +788,12 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
             return item
         }
         photoItem.configure(row: rows[indexPath.item])
+        photoItem.onActivate = { [weak self] in
+            guard let self, let index = self.rows.firstIndex(where: { $0.asset.captureStem == photoItem.representedStem }) else {
+                return
+            }
+            self.selectRow(at: index, scroll: true)
+        }
         return photoItem
     }
 
