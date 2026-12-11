@@ -519,7 +519,10 @@ enum CLICommands {
         if let madeSession = session.makePersistedSession() {
             updatedSession = madeSession
         } else {
-            guard loaded.persisted.evaluations.isEmpty, (loaded.persisted.baseEvaluations ?? []).isEmpty else {
+            guard loaded.persisted.evaluations.isEmpty,
+                (loaded.persisted.baseEvaluations ?? []).isEmpty,
+                (loaded.persisted.manualOverrides ?? [:]).isEmpty
+            else {
                 throw CLIError.runtime("session at \(loaded.url.path) has no effective evaluations")
             }
             updatedSession = PersistedCullSession(
