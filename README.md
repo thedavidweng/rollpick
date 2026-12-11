@@ -100,44 +100,89 @@ rollpick completion zsh
 rollpick --generate-completion-script zsh
 ```
 
-`zsh`, `bash`, and `fish` are supported. Commands that accept `--json` keep stdout reserved for one compact result object. If such a command fails, stderr carries one compact error line instead:
+`zsh`, `bash`, and `fish` are supported.
+
+## Automation and agents
+
+Commands that accept `--json` keep stdout reserved for exactly one compact JSON object. Progress and diagnostics stay on stderr. If a command invoked with `--json` fails, stdout stays empty and stderr carries one compact error line:
 
 ```json
-{"error":{"code":"usage","message":"--dry-run cannot be used together with --yes","exitCode":2}}
+{"error":{"code":"usage","message":"endpoint must be an absolute http or https URL; got not-a-url","exitCode":2}}
 ```
 
-The error `code` is one of `usage`, `runtime`, `missing_api_key`, `payment_required`, or `apply_failed`; `exitCode` matches the process exit status. Without `--json`, human-readable errors remain on stderr.
+The error `code` is one of `usage`, `runtime`, `missing_api_key`, `invalid_api_key`, `payment_required`, or `apply_failed`; `exitCode` matches the process exit status:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | runtime failure |
+| 2 | invalid arguments or invalid rubric |
+| 3 | payment required by the Decisions API |
+| 4 | missing or invalid API key |
+| 5 | apply completed with errors or failed writes |
+
+`provider status --json` is the stable way to inspect the effective shared provider configuration. With a synthetic Google key in the environment it prints output like:
+
+```sh
+GEMINI_API_KEY='AIza00000000000000000000000000000000000' rollpick provider status --provider google --json
+```
+
+```json
+{"endpoint":"https://generativelanguage.googleapis.com/v1beta/decisions","endpointIsDefault":true,"maskedKey":"••••0000","keySource":"environment:GEMINI_API_KEY","provider":"google"}
+```
+
+API keys are accepted only on stdin, never as command arguments, and are never printed in full:
+
+```sh
+printf %s "$KEY" | rollpick provider key set
+```
+
+`rollpick --experimental-dump-help` prints the full command tree as JSON for agents that need machine-readable flags, value names, defaults, and help text. Shell completions are available as either `rollpick completion zsh` or `rollpick --generate-completion-script zsh` (substitute `bash` or `fish`).
 
 ## Decisions providers
 
-`rollpick scan` defaults to Google AI Studio's native wire format:
+The CLI and macOS app share the same provider configuration. Provider, endpoint, and model overrides live in the app's `UserDefaults` domain; API keys live in Keychain. The saved provider is the default for `rollpick scan` and the `provider` commands (Google when nothing is saved). For scans, precedence is command-line flags, then environment variables, then saved settings and Keychain keys.
+
+Inspect or change the shared configuration:
 
 ```sh
-rollpick scan photos/ --provider google
+rollpick provider status --json
+rollpick provider use openrouter
+rollpick provider endpoint https://endpoint.example/decisions --provider systemone
+rollpick provider endpoint --clear --provider systemone
+rollpick provider model google/gemini-decision-1 --provider openrouter
+rollpick provider model --clear --provider openrouter
 ```
 
-Google keys resolve in this order: `--api-key`, `GEMINI_API_KEY`, then `GEMINI_DECISION_API_KEY`.
+When `--provider` is omitted, `status`, `endpoint`, `model`, `key check`, and `key delete` use the saved provider. `key set` instead uses the detected key format: Google AI Studio (`AIza…`) or OpenRouter (`sk-or-…`). Pass `--provider` for a custom System One key or an unrecognized format.
 
-OpenRouter uses the System One-compatible wire format, bearer authentication, endpoint `https://openrouter.ai/api/alpha/decisions`, and the `google/gemini-decision-1` model for the default rubric:
+```sh
+printf %s "$KEY" | rollpick provider key set
+rollpick provider key check --provider openrouter
+rollpick provider key delete --provider openrouter
+```
+
+Google and OpenRouter keys are verified before saving unless `--no-check` is passed. Invalid keys are not saved. System One keys cannot be verified generically and are saved without a check. Output shows only the masked key and its source (`flag`, `environment:<NAME>`, `keychain`, or `none`).
+
+Google AI Studio uses its native wire format. OpenRouter uses the System One-compatible wire format, bearer authentication, endpoint `https://openrouter.ai/api/alpha/decisions`, and the `google/gemini-decision-1` model for the default rubric. Custom System One-compatible endpoints use the same wire format:
 
 ```sh
 rollpick scan photos/ --provider openrouter
-```
-
-OpenRouter keys resolve from `--api-key` or `OPENROUTER_API_KEY`.
-
-Custom System One-compatible endpoints use the same wire format and can be configured explicitly:
-
-```sh
 rollpick scan photos/ \
   --provider systemone \
   --endpoint <endpoint-url> \
   --model <provider/model-id>
 ```
 
-System One keys resolve in this order: `--api-key`, `ROLLPICK_API_KEY`, then `OPENROUTER_API_KEY`. A key may be omitted only when the endpoint host is `127.0.0.1` or `localhost`. Use `--model <id>` with any provider to override the rubric's model ID.
+Key environment fallback order:
 
-In the macOS app, open a folder and choose **AI Cull** (`⌘R`). If no provider is connected yet, Rollpick asks for a key right there and starts the cull once it works. Paste a key as-is: Rollpick recognizes Google AI Studio (`AIza…`) and OpenRouter (`sk-or-…`) keys, strips `export NAME=`, quotes, and `Bearer`, switches to the matching provider, and checks the key with that provider before saving it. **Rollpick › Settings › AI Provider** (`⌘,`) holds the same controls, with endpoint and model overrides under **Advanced**. Provider, endpoint, and model live in `UserDefaults`; keys stay in Keychain and are never shown again after entry.
+- google: `GEMINI_API_KEY`, then `GEMINI_DECISION_API_KEY`
+- openrouter: `OPENROUTER_API_KEY`
+- systemone: `ROLLPICK_API_KEY`, then `OPENROUTER_API_KEY`
+
+`--api-key` wins over every environment or Keychain key for that invocation. A System One key may be omitted only when the endpoint host is `127.0.0.1` or `localhost`. Use `--model <id>` with any provider to override the rubric's model ID for that scan.
+
+In the macOS app, open a folder and choose **AI Cull** (`⌘R`). If no provider is connected yet, Rollpick asks for a key right there and starts the cull once it works. Paste a key as-is: Rollpick recognizes Google AI Studio and OpenRouter keys, strips `export NAME=`, quotes, and `Bearer`, switches to the matching provider, and checks the key before saving it. **Rollpick › Settings › AI Provider** (`⌘,`) holds the same controls, with endpoint and model overrides under **Advanced**. Keys stay in Keychain and are never shown again after entry.
 
 ## Outputs and safety
 
