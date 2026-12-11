@@ -24,6 +24,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     private let store: CullSessionStore
+    private let providerSettings = DecisionsProviderSettings(defaults: .standard)
     private let gridController: PhotoGridViewController
     private let inspectorController: InspectorViewController
     private let splitViewController = NSSplitViewController()
@@ -302,22 +303,28 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         guard !store.assets.isEmpty else {
             return
         }
-        let provider = APISettingsStore.provider
-        let endpointURL: URL
+        let configuration: DecisionsProviderConfiguration
         do {
-            endpointURL = try APISettingsStore.endpointURL(provider: provider)
-        } catch {
-            presentProviderSetup(message: "The saved endpoint isn’t a valid URL. Fix it under Advanced to run AI Cull.")
+            configuration = try DecisionsProviderResolver.resolve(
+                provider: providerSettings.provider,
+                settings: providerSettings,
+                rubricModel: store.rubric.model
+            )
+        } catch let error as DecisionsProviderError {
+            switch error {
+            case .invalidEndpoint:
+                presentProviderSetup(message: "The saved endpoint isn’t a valid URL. Fix it under Advanced to run AI Cull.")
+            case .missingAPIKey:
+                presentProviderSetup()
+            }
             return
-        }
-        let apiKey = APIKeyStore.resolvedKey(provider: provider) ?? ""
-        if apiKey.isEmpty, !APISettingsStore.allowsEmptyKey(provider: provider, endpointURL: endpointURL) {
-            presentProviderSetup()
+        } catch {
+            presentError(error, title: "The AI provider configuration could not be read")
             return
         }
         do {
             let cache = try ensureAnswerCache()
-            startDecisionsScan(provider: provider, endpointURL: endpointURL, apiKey: apiKey, cache: cache)
+            startDecisionsScan(configuration: configuration, cache: cache)
         } catch {
             presentError(error, title: "The answer cache could not be opened")
         }
@@ -336,9 +343,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     private func startDecisionsScan(
-        provider: AppDecisionsProvider,
-        endpointURL: URL,
-        apiKey: String,
+        configuration: DecisionsProviderConfiguration,
         cache: SQLiteAnswerCache
     ) {
         cullTask?.cancel()
@@ -362,19 +367,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                 self.finishCull(generation: generation)
             }
             do {
-                let modelOverride = APISettingsStore.effectiveModelOverride(
-                    provider: provider,
-                    rubricModel: rubric.model
-                )
                 let engine = CullEngine(
                     renditionExtractor: ImageIORenditionExtractor(),
                     decisionsClient: DecisionsAPIClient(
-                        apiKey: apiKey,
-                        baseURL: endpointURL,
-                        wireFormat: provider.wireFormat,
-                        endpointURL: endpointURL,
-                        authMode: provider.authMode,
-                        modelOverride: modelOverride
+                        apiKey: configuration.key,
+                        baseURL: configuration.endpointURL,
+                        wireFormat: configuration.provider.wireFormat,
+                        endpointURL: configuration.endpointURL,
+                        authMode: configuration.provider.authMode,
+                        modelOverride: configuration.modelOverride
                     ),
                     answerCache: cache,
                     featurePrintExtractor: VisionFeaturePrintExtractor(),

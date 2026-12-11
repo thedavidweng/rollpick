@@ -21,6 +21,7 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
     }
 
     private let rubricModel: String
+    private let providerSettings = DecisionsProviderSettings(defaults: .standard)
     private let grid = NSGridView()
     private let providerPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let keyField = NSSecureTextField()
@@ -51,8 +52,8 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         fatalError("init(coder:) is not supported")
     }
 
-    private var provider: AppDecisionsProvider {
-        AppDecisionsProvider.allCases[providerPopup.indexOfSelectedItem]
+    private var provider: DecisionsProvider {
+        DecisionsProvider.allCases[providerPopup.indexOfSelectedItem]
     }
 
     var labelColumnWidth: CGFloat? {
@@ -61,7 +62,7 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
 
     /// Reads the saved provider, endpoint, and model, then checks the saved key, if any, with its provider.
     func reload() {
-        providerPopup.selectItem(at: AppDecisionsProvider.allCases.firstIndex(of: APISettingsStore.provider) ?? 0)
+        providerPopup.selectItem(at: DecisionsProvider.allCases.firstIndex(of: providerSettings.provider) ?? 0)
         showSavedState(checkSavedKey: true)
     }
 
@@ -74,7 +75,7 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
     // MARK: - Layout
 
     private func build() {
-        providerPopup.addItems(withTitles: AppDecisionsProvider.allCases.map(\.title))
+        providerPopup.addItems(withTitles: DecisionsProvider.allCases.map(\.title))
         providerPopup.target = self
         providerPopup.action = #selector(providerChanged(_:))
         providerPopup.setAccessibilityLabel("Provider")
@@ -173,9 +174,9 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         let provider = provider
         keyField.stringValue = ""
         keyFieldLength = 0
-        endpointField.stringValue = APISettingsStore.endpointString(provider: provider) ?? ""
+        endpointField.stringValue = providerSettings.endpointString(provider: provider) ?? ""
         endpointField.placeholderString = provider == .systemOne ? "https://host/v1/decisions" : provider.defaultEndpointURL.absoluteString
-        modelField.stringValue = APISettingsStore.modelOverride(provider: provider) ?? ""
+        modelField.stringValue = providerSettings.modelOverride(provider: provider) ?? ""
         modelField.placeholderString = provider.defaultModelOverride(rubricModel: rubricModel) ?? rubricModel
         getKeyButton.title = provider.keyPageURL == nil ? "" : "Get a key from \(provider.title)"
         getKeyButton.image = provider.keyPageURL == nil ? nil : NSImage(systemSymbolName: "arrow.up.forward", accessibilityDescription: nil)
@@ -183,11 +184,11 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         getKeyButton.isHidden = provider.keyPageURL == nil
         defer { updateAdvancedRows() }
 
-        if let environmentName = provider.environmentKeys.first(where: { APIKeyStore.hasEnvironmentKey(named: $0) }) {
+        if let environmentName = provider.environmentKeys.first(where: { DecisionsAPIKeyStore.hasEnvironmentKey(named: $0) }) {
             keyField.placeholderString = "Set by \(environmentName)"
             keyField.isEnabled = false
             removeKeyButton.isHidden = true
-            if checkSavedKey, let key = APIKeyStore.resolvedKey(provider: provider) {
+            if checkSavedKey, let key = DecisionsAPIKeyStore.resolveKey(provider: provider).key {
                 check(key, provider: provider, saveWhenAccepted: false, intro: nil)
             } else {
                 setStatus(.info, "Using \(environmentName) from the environment.")
@@ -197,7 +198,7 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         }
 
         keyField.isEnabled = true
-        if let savedKey = APIKeyStore.keychainKey(provider: provider) {
+        if let savedKey = DecisionsAPIKeyStore.keychainKey(provider: provider) {
             let masked = PastedAPIKey(savedKey)?.masked ?? "••••"
             keyField.placeholderString = "Saved in Keychain  \(masked)"
             removeKeyButton.isHidden = false
@@ -221,10 +222,10 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
     }
 
     private var isLocalEndpoint: Bool {
-        guard let url = try? APISettingsStore.endpointURL(provider: provider) else {
+        guard let url = try? providerSettings.endpointURL(provider: provider) else {
             return false
         }
-        return APISettingsStore.allowsEmptyKey(provider: provider, endpointURL: url)
+        return provider.allowsEmptyKey(endpointURL: url)
     }
 
     private func updateAdvancedRows() {
@@ -276,9 +277,9 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
 
     private func acceptKey(_ pasted: PastedAPIKey) {
         var intro: String?
-        if provider != .systemOne, let detected = AppDecisionsProvider(keyFormat: pasted.format), detected != provider {
-            providerPopup.selectItem(at: AppDecisionsProvider.allCases.firstIndex(of: detected) ?? 0)
-            APISettingsStore.provider = detected
+        if provider != .systemOne, let detected = DecisionsProvider(keyFormat: pasted.format), detected != provider {
+            providerPopup.selectItem(at: DecisionsProvider.allCases.firstIndex(of: detected) ?? 0)
+            providerSettings.provider = detected
             showSavedState(checkSavedKey: false)
             intro = "Recognized a \(detected.title) key."
         }
@@ -291,7 +292,7 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         check(pasted.key, provider: provider, saveWhenAccepted: true, intro: intro)
     }
 
-    private func check(_ key: String, provider: AppDecisionsProvider, saveWhenAccepted: Bool, intro: String?) {
+    private func check(_ key: String, provider: DecisionsProvider, saveWhenAccepted: Bool, intro: String?) {
         checkTask?.cancel()
         readiness = .checking
         setStatus(.checking, [intro, "Checking with \(provider.title)…"].compactMap { $0 }.joined(separator: " "))
@@ -308,8 +309,8 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func show(_ status: ProviderConnectionStatus, key: String, provider: AppDecisionsProvider, saveWhenAccepted: Bool) {
-        let source = APIKeyStore.hasEnvironmentKey(provider: provider) ? "Using the environment key." : "Saved in Keychain."
+    private func show(_ status: ProviderConnectionStatus, key: String, provider: DecisionsProvider, saveWhenAccepted: Bool) {
+        let source = DecisionsAPIKeyStore.hasEnvironmentKey(provider: provider) ? "Using the environment key." : "Saved in Keychain."
         switch status {
         case let .connected(detail):
             let message = ["Connected", detail].compactMap { $0 }.joined(separator: " · ") + ". " + source
@@ -334,10 +335,10 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func save(_ key: String, provider: AppDecisionsProvider, status: (StatusKind, String)) {
+    private func save(_ key: String, provider: DecisionsProvider, status: (StatusKind, String)) {
         do {
-            try APIKeyStore.saveToKeychain(key, provider: provider)
-            APISettingsStore.provider = provider
+            try DecisionsAPIKeyStore.saveToKeychain(key, provider: provider)
+            providerSettings.provider = provider
             keyField.stringValue = ""
             keyFieldLength = 0
             keyField.placeholderString = "Saved in Keychain  \(PastedAPIKey(key)?.masked ?? "••••")"
@@ -361,8 +362,8 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
             }
         }
         let hadKeylessLocalEndpoint = isLocalEndpoint
-        APISettingsStore.setEndpointString(endpoint, provider: provider)
-        APISettingsStore.setModelOverride(modelField.stringValue, provider: provider)
+        providerSettings.setEndpointString(endpoint, provider: provider)
+        providerSettings.setModelOverride(modelField.stringValue, provider: provider)
         if readiness == .rejected || hadKeylessLocalEndpoint != isLocalEndpoint {
             showSavedState(checkSavedKey: false)
         }
@@ -371,12 +372,12 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
     // MARK: - Actions
 
     @objc private func providerChanged(_ sender: Any?) {
-        APISettingsStore.provider = provider
+        providerSettings.provider = provider
         showSavedState(checkSavedKey: true)
     }
 
     @objc private func removeKey(_ sender: Any?) {
-        try? APIKeyStore.deleteKeychainKey(provider: provider)
+        try? DecisionsAPIKeyStore.deleteKeychainKey(provider: provider)
         showSavedState(checkSavedKey: false)
         window?.makeFirstResponder(keyField)
     }
@@ -436,7 +437,7 @@ final class ProviderSetupView: NSView, NSTextFieldDelegate {
     }
 }
 
-extension AppDecisionsProvider {
+extension DecisionsProvider {
     init?(keyFormat: APIKeyFormat) {
         switch keyFormat {
         case .googleAIStudio: self = .google

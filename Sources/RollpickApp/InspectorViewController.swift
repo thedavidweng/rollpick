@@ -111,6 +111,7 @@ final class TrackingSlider: NSSlider {
 @MainActor
 final class InspectorViewController: NSViewController {
     private let store: CullSessionStore
+    private let providerSettings = DecisionsProviderSettings(defaults: .standard)
     private var answerCache: SQLiteAnswerCache?
     private var selectedRow: PhotoGridRow?
     private var breakdown: PhotoAIBreakdown?
@@ -221,13 +222,13 @@ final class InspectorViewController: NSViewController {
             guard let self else {
                 return
             }
-            let provider = APISettingsStore.provider
+            let provider = providerSettings.provider
             let loaded = await AnswerBreakdownLoader.load(
                 asset: row.asset,
                 rubric: self.store.rubric,
                 cache: cache,
-                apiVersion: APISettingsStore.cacheAPIVersion(provider: provider),
-                model: APISettingsStore.effectiveModelOverride(
+                apiVersion: provider.cacheAPIVersion,
+                model: providerSettings.effectiveModelOverride(
                     provider: provider,
                     rubricModel: self.store.rubric.model
                 ) ?? self.store.rubric.model,
