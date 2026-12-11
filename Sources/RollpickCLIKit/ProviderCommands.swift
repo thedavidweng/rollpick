@@ -263,9 +263,7 @@ struct ProviderCommandDependencies {
 
     static func live() -> Self {
         ProviderCommandDependencies(
-            settings: DecisionsProviderSettings(
-                defaults: UserDefaults(suiteName: DecisionsProviderSettings.appDefaultsSuite)!
-            ),
+            settings: .app(),
             environment: ProcessInfo.processInfo.environment,
             keychainLookup: { DecisionsAPIKeyStore.keychainKey(provider: $0) },
             saveKeychain: { try DecisionsAPIKeyStore.saveToKeychain($0, provider: $1) },

@@ -493,7 +493,7 @@ enum CLICommands {
     }
 
     static func apply(_ command: ApplyCommand) async throws {
-        let reportURL = CLIPath.url(command.reportPath)
+        let reportURL = TriageSessionSupport.reportURL(for: command.reportPath)
         let report = try loadReport(at: reportURL)
         var assetRootURL = reportURL.deletingLastPathComponent()
         if assetRootURL.lastPathComponent == ".rollpick" {

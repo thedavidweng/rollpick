@@ -122,6 +122,15 @@ public struct DecisionsProviderSettings: @unchecked Sendable {
         self.defaults = defaults
     }
 
+    /// The app's settings domain. Inside the app bundle (including its embedded CLI) that is `.standard`;
+    /// UserDefaults refuses a suite named after the running bundle, so only standalone binaries open the suite.
+    public static func app(bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> DecisionsProviderSettings {
+        guard bundleIdentifier != appDefaultsSuite, let suite = UserDefaults(suiteName: appDefaultsSuite) else {
+            return DecisionsProviderSettings(defaults: .standard)
+        }
+        return DecisionsProviderSettings(defaults: suite)
+    }
+
     public var provider: DecisionsProvider {
         get {
             guard let rawValue = defaults.string(forKey: Self.providerKey),

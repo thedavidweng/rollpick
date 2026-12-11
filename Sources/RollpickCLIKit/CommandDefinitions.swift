@@ -158,10 +158,11 @@ struct ApplyCommand: AsyncParsableCommand {
             Examples:
               rollpick apply photos/.rollpick/report.json --xmp
               rollpick apply photos/.rollpick/report.json --xmp --finder-tags --yes
+              rollpick apply photos/ --xmp --dry-run
             """
     )
 
-    @Argument(help: ArgumentHelp("CullReport JSON to apply", valueName: "report.json"), completion: .file(extensions: ["json"]))
+    @Argument(help: ArgumentHelp("Session report JSON or photo folder", valueName: "report"), completion: .file(extensions: ["json"]))
     var reportPath: String
 
     @Option(name: .customLong("asset-root"), help: ArgumentHelp("Override the asset directory scanned to resolve report stems", valueName: "dir"), completion: .directory)

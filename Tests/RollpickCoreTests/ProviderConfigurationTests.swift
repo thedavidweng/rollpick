@@ -151,6 +151,13 @@ struct ProviderConfigurationTests {
         }
     }
 
+    @Test func appSettingsUseStandardDefaultsInsideTheAppBundle() {
+        let bundled = DecisionsProviderSettings.app(bundleIdentifier: DecisionsProviderSettings.appDefaultsSuite)
+        #expect(bundled.defaults === UserDefaults.standard)
+        let standalone = DecisionsProviderSettings.app(bundleIdentifier: nil)
+        #expect(standalone.defaults !== UserDefaults.standard)
+    }
+
     @Test func invalidEndpointThrowsTypedError() throws {
         let (settings, suiteName) = makeIsolatedSettings()
         defer { removeSettingsSuite(named: suiteName) }

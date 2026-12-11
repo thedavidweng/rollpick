@@ -247,7 +247,7 @@ extension CLICommands {
         }
         func line(_ values: [String]) -> String {
             values.enumerated().map { index, value in
-                CLIFormat.padded(value, width: widths[index])
+                index == values.count - 1 ? value : CLIFormat.padded(value, width: widths[index])
             }.joined(separator: "  ")
         }
         print(line(headers))
