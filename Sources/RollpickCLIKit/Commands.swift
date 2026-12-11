@@ -44,6 +44,7 @@ private struct ReportSummaryOutput: Codable {
     let topPicks: [EvaluationDigest]
     let topRejects: [EvaluationDigest]
     let outputPath: String?
+    let manualOverrideCount: Int
 }
 
 private struct SweepRow: Codable {
@@ -502,27 +503,38 @@ enum CLICommands {
     }
 
     static func report(_ command: ReportCommand) throws {
-        let reportURL = CLIPath.url(command.reportPath)
-        let inputReport = try loadReport(at: reportURL)
-        let rubric = try RubricResolver.load(path: command.rubric)
-        let base = rubric.thresholds
-        let policy = ThresholdPolicy(
-            hardRejectThreshold: command.hardReject ?? base.hardRejectThreshold,
-            minConfidence: command.minConfidence ?? base.minConfidence,
-            pickMinScore: command.pickMin ?? base.pickMinScore,
-            reviewMinScore: command.reviewMin ?? base.reviewMinScore,
-            starCutoffs: base.starCutoffs
-        )
-        let updatedReport = DecisionEvaluator().reevaluate(
-            report: inputReport,
-            rubric: rubric,
-            thresholds: policy
-        )
-        let outputURL = command.out.map { CLIPath.url($0) }
-        if let outputURL {
-            try CLIFormat.writeJSON(updatedReport, to: outputURL)
+        let loaded = try TriageSessionSupport.load(reportInput: command.reportPath, rubricPath: command.rubric)
+        var session = loaded.session
+        if command.reset {
+            session.resetThresholds()
+        } else if command.pickMin != nil || command.reviewMin != nil || command.hardReject != nil || command.minConfidence != nil {
+            session.updateThresholds(
+                hardReject: command.hardReject ?? session.thresholds.hardRejectThreshold,
+                pick: command.pickMin ?? session.thresholds.pickMinScore,
+                review: command.reviewMin ?? session.thresholds.reviewMinScore,
+                minConfidence: command.minConfidence ?? session.thresholds.minConfidence
+            )
+        }
+        guard let updatedSession = session.makePersistedSession() else {
+            throw CLIError.runtime("session at \(loaded.url.path) contains no evaluations")
         }
 
+        let outputURL: URL?
+        if command.write {
+            outputURL = loaded.url
+        } else {
+            outputURL = command.out.map { CLIPath.url($0) }
+        }
+        if let outputURL {
+            try SessionReportStore.save(updatedSession, to: outputURL)
+        }
+
+        let updatedReport = CullReport(
+            model: updatedSession.model,
+            rubricVersion: updatedSession.rubricVersion,
+            generatedAt: updatedSession.generatedAt,
+            evaluations: updatedSession.evaluations
+        )
         let verdicts = verdictCounts(for: updatedReport)
         let starHistogram = starHistogramEntries(for: updatedReport)
         let topPicks = digests(
@@ -541,6 +553,7 @@ enum CLICommands {
                 return lhs.stem < rhs.stem
             }.prefix(5)
         )
+        let manualOverrideCount = updatedSession.manualOverrides?.count ?? 0
 
         if command.json {
             try CLIFormat.printJSON(
@@ -549,18 +562,20 @@ enum CLICommands {
                     starHistogram: starHistogram,
                     topPicks: topPicks,
                     topRejects: topRejects,
-                    outputPath: outputURL?.path
+                    outputPath: outputURL?.path,
+                    manualOverrideCount: manualOverrideCount
                 )
             )
         } else {
             print("Verdicts: picks \(verdicts.pick), review \(verdicts.review), rejects \(verdicts.reject)")
             print("Stars: \(starHistogram.map { "\($0.stars):\($0.count)" }.joined(separator: " "))")
+            print("Manual overrides: \(manualOverrideCount)")
             printDigestSection(title: "Top picks", digests: topPicks)
             printDigestSection(title: "Top rejects", digests: topRejects)
             if let outputURL {
-                print("Updated report: \(outputURL.path)")
+                print("Updated session: \(outputURL.path)")
             } else {
-                print("Updated report not written; pass --out <path> to save it")
+                print("Updated session not written; pass --write or --out <path> to save it")
             }
         }
     }
@@ -795,7 +810,7 @@ enum CLICommands {
         return url
     }
 
-    private static func loadReport(at url: URL) throws -> CullReport {
+    static func loadReport(at url: URL) throws -> CullReport {
         do {
             return try JSONDecoder().decode(CullReport.self, from: Data(contentsOf: url))
         } catch {

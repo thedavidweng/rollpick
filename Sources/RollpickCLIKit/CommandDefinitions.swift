@@ -78,18 +78,19 @@ struct ScanCommand: AsyncParsableCommand {
 struct ReportCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "report",
-        abstract: "Re-evaluate a CullReport locally with adjusted thresholds",
+        abstract: "Re-evaluate a saved cull session locally with adjusted thresholds",
         discussion: """
-            Re-evaluate cached scores locally with new threshold values. This makes no API calls.
+            Re-evaluate cached scores locally with new threshold values while preserving manual overrides. This makes no API calls. A photo folder resolves to <folder>/.rollpick/report.json.
             Weighted scores, pick minimums, review minimums, and star cutoffs use the normalized 0.0...1.0 scale.
 
             Examples:
-              rollpick report photos/.rollpick/report.json --pick-min 0.7
-              rollpick report photos/.rollpick/report.json --review-min 0.5 --out adjusted.json
+              rollpick report photos/.rollpick/report.json --pick-min 0.7 --write
+              rollpick report photos/ --review-min 0.5 --out adjusted.json
+              rollpick report photos/.rollpick/report.json --reset --json
             """
     )
 
-    @Argument(help: ArgumentHelp("CullReport JSON to re-evaluate", valueName: "report.json"), completion: .file(extensions: ["json"]))
+    @Argument(help: ArgumentHelp("Session report JSON or photo folder", valueName: "report"), completion: .file(extensions: ["json"]))
     var reportPath: String
 
     @Option(name: .customLong("rubric"), help: ArgumentHelp("Rubric JSON (default: embedded photography rubric)", valueName: "path"), completion: .file(extensions: ["json"]))
@@ -107,8 +108,14 @@ struct ReportCommand: ParsableCommand {
     @Option(name: .customLong("min-confidence"), help: ArgumentHelp("Minimum hard-gate confidence (0.01...0.99)", valueName: "double"))
     var minConfidence: Double?
 
-    @Option(name: .customLong("out"), help: ArgumentHelp("Write the updated CullReport JSON", valueName: "path"), completion: .file(extensions: ["json"]))
+    @Option(name: .customLong("out"), help: ArgumentHelp("Write the updated cull session JSON", valueName: "path"), completion: .file(extensions: ["json"]))
     var out: String?
+
+    @Flag(name: .customLong("write"), help: "Write the updated session back to the input report")
+    var write = false
+
+    @Flag(name: .customLong("reset"), help: "Reset all thresholds to the selected rubric before re-evaluating")
+    var reset = false
 
     @Flag(name: .customLong("json"), help: "Print a compact machine-readable summary")
     var json = false
@@ -125,6 +132,12 @@ struct ReportCommand: ParsableCommand {
         }
         if let minConfidence {
             try validateNumberRange(minConfidence, option: "min-confidence", minimum: 0.01, maximum: 0.99)
+        }
+        if reset, pickMin != nil || reviewMin != nil || hardReject != nil || minConfidence != nil {
+            throw ValidationError("--reset cannot be used together with threshold options")
+        }
+        if write, out != nil {
+            throw ValidationError("--write cannot be used together with --out")
         }
     }
 
