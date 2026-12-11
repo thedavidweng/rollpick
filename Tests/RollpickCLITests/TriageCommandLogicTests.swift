@@ -179,6 +179,21 @@ struct TriageCommandLogicTests {
         #expect(saved.manualOverrides?["frame-a"]?.verdict == .reject)
     }
 
+    @Test func reportReevaluatesEvenWithoutThresholdOptions() throws {
+        let rootURL = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        try writeSession(
+            rootURL: rootURL,
+            baseEvaluations: [makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.8)]
+        )
+        let parsed = try RollpickCommand.parseAsRoot(["report", rootURL.path, "--write"])
+
+        try CLICommands.report(try #require(parsed as? ReportCommand))
+
+        let saved = try SessionReportStore.load(url: SessionReportStore.reportURL(for: rootURL))
+        #expect(saved.evaluations.first?.verdict == .pick)
+    }
+
     @Test func reportAcceptsAndWritesAnEmptySession() throws {
         let rootURL = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }

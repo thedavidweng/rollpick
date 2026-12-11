@@ -507,7 +507,7 @@ enum CLICommands {
         var session = loaded.session
         if command.reset {
             session.resetThresholds()
-        } else if command.pickMin != nil || command.reviewMin != nil || command.hardReject != nil || command.minConfidence != nil {
+        } else {
             session.updateThresholds(
                 hardReject: command.hardReject ?? session.thresholds.hardRejectThreshold,
                 pick: command.pickMin ?? session.thresholds.pickMinScore,
