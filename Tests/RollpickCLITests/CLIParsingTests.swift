@@ -83,11 +83,12 @@ struct CLIParsingTests {
         assertUsageError(["rubric", "init", "--force"])
     }
 
-    @Test func jsonModeDetectionFollowsCommandsThatSupportJSON() {
+    @Test func jsonModeDetectionStopsAtTheArgumentTerminator() {
         #expect(RollpickCommand.requestsJSONOutput(["scan", "photos", "--json"]))
         #expect(RollpickCommand.requestsJSONOutput(["rubric", "validate", "rubric.json", "--json"]))
-        #expect(RollpickCommand.requestsJSONOutput(["rubric", "init", "--json"]) == false)
+        #expect(RollpickCommand.requestsJSONOutput(["rubric", "init", "--json"]))
         #expect(RollpickCommand.requestsJSONOutput(["scan", "photos"]) == false)
+        #expect(RollpickCommand.requestsJSONOutput(["scan", "photos", "--", "--json"]) == false)
     }
 
     private func assertUsageError(_ arguments: [String]) {

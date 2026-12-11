@@ -5,10 +5,6 @@ import RollpickCore
 struct RollpickCommand: AsyncParsableCommand {
     static let version = "0.1.0"
 
-    static var _errorPrefix: String {
-        "error: "
-    }
-
     static let configuration = CommandConfiguration(
         commandName: "rollpick",
         abstract: "Native macOS photo culling",
@@ -16,6 +12,9 @@ struct RollpickCommand: AsyncParsableCommand {
             rollpick \(version) — native macOS photo culling
 
             JSON mode prints one compact JSON object per invocation, compatible with NDJSON pipelines. When a command that supports --json fails, stderr carries one compact error object and stdout is reserved for result JSON.
+
+            Agent inspection:
+              rollpick --experimental-dump-help prints the full command tree as JSON.
 
             Examples:
               rollpick scan photos/
@@ -37,9 +36,10 @@ struct RollpickCommand: AsyncParsableCommand {
               1 runtime failure
               2 invalid arguments or invalid rubric
               3 payment required by the Decisions API
-              4 missing API key
+              4 missing or invalid API key
               5 apply completed with errors or failed writes
             """,
+        version: version,
         subcommands: [
             ScanCommand.self,
             ReportCommand.self,
@@ -55,10 +55,6 @@ struct RollpickCommand: AsyncParsableCommand {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments.isEmpty {
             print(helpMessage())
-            return
-        }
-        if arguments.first == "--version" {
-            print(version)
             return
         }
         if arguments.first == "help", let commandName = arguments.dropFirst().first {
@@ -91,10 +87,18 @@ struct RollpickCommand: AsyncParsableCommand {
                 return .usage
             case .runtime:
                 return .failure
-            case .missingAPIKey:
+            case .missingAPIKey, .invalidAPIKey:
                 return .missingAPIKey
             case .applyFailed:
                 return .applyFailed
+            }
+        }
+        if let providerError = error as? DecisionsProviderError {
+            switch providerError {
+            case .invalidEndpoint:
+                return .usage
+            case .missingAPIKey:
+                return .missingAPIKey
             }
         }
         if let apiError = error as? DecisionsAPIError, case .paymentRequired = apiError {
@@ -111,18 +115,16 @@ struct RollpickCommand: AsyncParsableCommand {
     }
 
     static func requestsJSONOutput(_ arguments: [String]) -> Bool {
-        guard arguments.contains("--json"), let command = arguments.first else {
-            return false
-        }
-        if ["scan", "report", "apply", "eval", "bench"].contains(command) {
-            return true
-        }
-        return command == "rubric" && arguments.dropFirst().first == "validate"
+        let argumentsBeforeTerminator = arguments.prefix { $0 != "--" }
+        return argumentsBeforeTerminator.contains("--json")
     }
 
     private static func handle(_ error: Error, jsonOutput: Bool) -> Never {
         if let cliError = error as? CLIError {
             handle(cliError, jsonOutput: jsonOutput)
+        }
+        if let providerError = error as? DecisionsProviderError {
+            handle(providerError, jsonOutput: jsonOutput)
         }
         if let apiError = error as? DecisionsAPIError {
             handle(apiError, jsonOutput: jsonOutput)
@@ -137,7 +139,7 @@ struct RollpickCommand: AsyncParsableCommand {
             fail(
                 code: "usage",
                 message: message(for: error),
-                humanMessage: fullMessage(for: error),
+                humanMessage: humanParserMessage(for: error),
                 exitCode: .usage,
                 jsonOutput: jsonOutput
             )
@@ -180,6 +182,14 @@ struct RollpickCommand: AsyncParsableCommand {
                 exitCode: .missingAPIKey,
                 jsonOutput: jsonOutput
             )
+        case let .invalidAPIKey(message):
+            fail(
+                code: "invalid_api_key",
+                message: message,
+                humanMessage: "error: \(message)",
+                exitCode: .missingAPIKey,
+                jsonOutput: jsonOutput
+            )
         case let .invalidRubric(path, diagnostic):
             let message = "invalid rubric at \(path): \(diagnostic)"
             fail(
@@ -195,6 +205,29 @@ struct RollpickCommand: AsyncParsableCommand {
                 message: error.localizedDescription,
                 humanMessage: "",
                 exitCode: .applyFailed,
+                jsonOutput: jsonOutput
+            )
+        }
+    }
+
+    private static func handle(_ error: DecisionsProviderError, jsonOutput: Bool) -> Never {
+        switch error {
+        case .invalidEndpoint:
+            let message = error.localizedDescription
+            fail(
+                code: "usage",
+                message: message,
+                humanMessage: "error: \(message)\nRun 'rollpick --help' for usage.",
+                exitCode: .usage,
+                jsonOutput: jsonOutput
+            )
+        case .missingAPIKey:
+            let message = error.localizedDescription
+            fail(
+                code: "missing_api_key",
+                message: message,
+                humanMessage: "error: \(message)",
+                exitCode: .missingAPIKey,
                 jsonOutput: jsonOutput
             )
         }
@@ -237,6 +270,14 @@ struct RollpickCommand: AsyncParsableCommand {
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let encodedMessage = try! encoder.encode(message)
         return "{\"error\":{\"code\":\"\(code)\",\"message\":\(String(decoding: encodedMessage, as: UTF8.self)),\"exitCode\":\(exitCode.rawValue)}}"
+    }
+
+    private static func humanParserMessage(for error: Error) -> String {
+        let message = fullMessage(for: error)
+        guard message.hasPrefix("Error: ") else {
+            return message
+        }
+        return "error: " + String(message.dropFirst("Error: ".count))
     }
 
     private static func describe(_ error: any Error) -> String {
