@@ -1,36 +1,31 @@
 import Foundation
-import RollpickCore
 
-struct PersistedCullSession: Codable, Equatable, Sendable {
-    let model: String
-    let rubricVersion: String
-    let generatedAt: Date
-    let evaluations: [PhotoEvaluation]
-    let baseEvaluations: [PhotoEvaluation]?
-    let manualOverrides: [String: ManualTriageOverride]?
-    let thresholds: ThresholdPolicy?
-    let rubricFingerprint: String?
-}
-
-enum SessionReportStore {
-    static func reportURL(for rootURL: URL) -> URL {
+public enum SessionReportStore {
+    public static func reportURL(for rootURL: URL) -> URL {
         rootURL.appendingPathComponent(".rollpick", isDirectory: true).appendingPathComponent("report.json")
     }
 
-    static func cacheURL(for rootURL: URL) -> URL {
+    public static func cacheURL(for rootURL: URL) -> URL {
         rootURL.appendingPathComponent(".rollpick", isDirectory: true).appendingPathComponent("cache.sqlite")
     }
 
-    static func load(rootURL: URL) throws -> PersistedCullSession? {
+    public static func load(rootURL: URL) throws -> PersistedCullSession? {
         let url = reportURL(for: rootURL)
         guard FileManager.default.fileExists(atPath: url.path) else {
             return nil
         }
-        return try JSONDecoder().decode(PersistedCullSession.self, from: Data(contentsOf: url))
+        return try load(url: url)
     }
 
-    static func save(_ session: PersistedCullSession, rootURL: URL) throws {
-        let url = reportURL(for: rootURL)
+    public static func load(url: URL) throws -> PersistedCullSession {
+        try JSONDecoder().decode(PersistedCullSession.self, from: Data(contentsOf: url))
+    }
+
+    public static func save(_ session: PersistedCullSession, rootURL: URL) throws {
+        try save(session, to: reportURL(for: rootURL))
+    }
+
+    public static func save(_ session: PersistedCullSession, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(session)

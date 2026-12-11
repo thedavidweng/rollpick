@@ -44,6 +44,7 @@ private struct ReportSummaryOutput: Codable {
     let topPicks: [EvaluationDigest]
     let topRejects: [EvaluationDigest]
     let outputPath: String?
+    let manualOverrideCount: Int
 }
 
 private struct SweepRow: Codable {
@@ -191,97 +192,28 @@ private final class ScanProgressReporter: @unchecked Sendable {
     }
 }
 
-private enum ScanProvider: String {
-    case google
-    case openRouter = "openrouter"
-    case systemOne = "systemone"
-
-    var wireFormat: DecisionsWireFormat {
-        switch self {
-        case .google:
-            .googleNative
-        case .openRouter, .systemOne:
-            .systemOne
-        }
-    }
-
-    var authMode: DecisionsAuthMode {
-        switch self {
-        case .google:
-            .googleAPIKeyHeader
-        case .openRouter, .systemOne:
-            .bearerToken
-        }
-    }
-
-    var defaultEndpointURL: URL {
-        switch self {
-        case .google:
-            URL(string: "https://generativelanguage.googleapis.com/v1beta/decisions")!
-        case .openRouter, .systemOne:
-            URL(string: "https://openrouter.ai/api/alpha/decisions")!
-        }
-    }
-
-    var environmentKeys: [String] {
-        switch self {
-        case .google:
-            ["GEMINI_API_KEY", "GEMINI_DECISION_API_KEY"]
-        case .openRouter:
-            ["OPENROUTER_API_KEY"]
-        case .systemOne:
-            ["ROLLPICK_API_KEY", "OPENROUTER_API_KEY"]
-        }
-    }
-
-    func defaultModelOverride(rubricModel: String) -> String? {
-        switch self {
-        case .google, .systemOne:
-            nil
-        case .openRouter:
-            rubricModel == "gemini-decision-1" ? "google/gemini-decision-1" : nil
-        }
-    }
-}
-
 enum CLICommands {
-    static func run(_ command: ParsedCommand) async throws -> CLIExitCode {
-        switch command.kind {
-        case .scan:
-            try await scan(command)
-        case .report:
-            try report(command)
-        case .apply:
-            try await apply(command)
-        case .eval:
-            try evaluate(command)
-        case .bench:
-            try await bench(command)
-        case .rubric:
-            try rubric(command)
-        }
-    }
-
-    private static func scan(_ command: ParsedCommand) async throws -> CLIExitCode {
-        let rootURL = try validatedDirectoryURL(command.positionals[0])
-        let maximumPixelSize = try command.integerValue("max-px", default: 1_536)
-        let burstGap = try command.doubleValue("burst-gap", default: 2.5)
-        let decodeConcurrency = try command.integerValue("decode-concurrency", default: 4)
-        let networkConcurrency = try command.integerValue("network-concurrency", default: 16)
-        let burstEnabled = !command.hasFlag("no-burst")
-        let rubric = try RubricResolver.load(path: command.stringValue("rubric"))
-        let provider = try scanProvider(for: command)
-        let endpointURL = try scanEndpointURL(for: command, provider: provider)
-        let apiKey = try resolveAPIKey(for: command, provider: provider, endpointURL: endpointURL)
-        let modelOverride = command.stringValue("model") ?? provider.defaultModelOverride(rubricModel: rubric.model)
+    static func scan(_ command: ScanCommand) async throws {
+        let rootURL = try validatedDirectoryURL(command.directory)
+        let maximumPixelSize = command.maximumPixelSize
+        let burstGap = command.burstGap
+        let decodeConcurrency = command.decodeConcurrency
+        let networkConcurrency = command.networkConcurrency
+        let burstEnabled = command.burst
+        let rubric = try RubricResolver.load(path: command.rubric)
+        let providerConfiguration = try ProviderCLI.scanConfiguration(
+            for: command,
+            rubricModel: rubric.model,
+            dependencies: .live()
+        )
 
         let started = ContinuousClock.now
         let assets = try DirectoryScanner().scan(rootURL: rootURL)
 
         let rollpickDirectory = rootURL.appendingPathComponent(".rollpick", isDirectory: true)
-        let cacheURL = command.stringValue("cache").map { CLIPath.url($0) }
+        let cacheURL = command.cache.map { CLIPath.url($0) }
             ?? rollpickDirectory.appendingPathComponent("cache.sqlite")
-        let reportURL = command.stringValue("report").map { CLIPath.url($0) }
+        let reportURL = command.report.map { CLIPath.url($0) }
             ?? rollpickDirectory.appendingPathComponent("report.json")
         try FileManager.default.createDirectory(
             at: cacheURL.deletingLastPathComponent(),
@@ -290,12 +222,12 @@ enum CLICommands {
 
         let transport = URLSessionHTTPTransport(maximumConnectionsPerHost: networkConcurrency)
         let decisionsClient = DecisionsAPIClient(
-            apiKey: apiKey,
-            baseURL: endpointURL,
-            wireFormat: provider.wireFormat,
-            endpointURL: endpointURL,
-            authMode: provider.authMode,
-            modelOverride: modelOverride,
+            apiKey: providerConfiguration.key,
+            baseURL: providerConfiguration.endpointURL,
+            wireFormat: providerConfiguration.provider.wireFormat,
+            endpointURL: providerConfiguration.endpointURL,
+            authMode: providerConfiguration.provider.authMode,
+            modelOverride: providerConfiguration.modelOverride,
             transport: transport
         )
         let answerCache = try SQLiteAnswerCache(path: cacheURL.path)
@@ -310,7 +242,7 @@ enum CLICommands {
             enablesBurstChampionPass: burstEnabled
         )
         let progressReporter = ScanProgressReporter(
-            isEnabled: !command.hasFlag("json") && isatty(STDERR_FILENO) != 0
+            isEnabled: !command.json && isatty(STDERR_FILENO) != 0
         )
         defer {
             progressReporter.finish()
@@ -341,7 +273,7 @@ enum CLICommands {
         let totalCost = progress?.totalCost
         let verdicts = verdictCounts(for: report)
 
-        if command.hasFlag("json") {
+        if command.json {
             try CLIFormat.printJSON(
                 ScanSummaryOutput(
                     assetCount: assets.count,
@@ -371,82 +303,15 @@ enum CLICommands {
                     + "Output tokens: \(totalOutputTokens)  Cost: \(totalCost.map { CLIFormat.decimal($0, digits: 6) } ?? "unknown")"
             )
         }
-        return .success
     }
 
-    private static func scanProvider(for command: ParsedCommand) throws -> ScanProvider {
-        guard let rawValue = command.stringValue("provider") else {
-            return .google
-        }
-        guard let provider = ScanProvider(rawValue: rawValue) else {
-            throw CLIError.usage("--provider must be google, openrouter, or systemone; got \(rawValue)")
-        }
-        return provider
-    }
-
-    private static func scanEndpointURL(for command: ParsedCommand, provider: ScanProvider) throws -> URL {
-        let rawValue = command.stringValue("endpoint") ?? provider.defaultEndpointURL.absoluteString
-        guard let url = URL(string: rawValue),
-            let scheme = url.scheme?.lowercased(),
-            scheme == "http" || scheme == "https",
-            url.host != nil
-        else {
-            throw CLIError.usage("--endpoint must be an absolute http or https URL; got \(rawValue)")
-        }
-        return url
-    }
-
-    private static func resolveAPIKey(for command: ParsedCommand, provider: ScanProvider, endpointURL: URL) throws -> String {
-        let environment = ProcessInfo.processInfo.environment
-        if let apiKey = normalizedSecret(command.stringValue("api-key")) {
-            return apiKey
-        }
-        for environmentKey in provider.environmentKeys {
-            if let apiKey = normalizedSecret(environment[environmentKey]) {
-                return apiKey
-            }
-        }
-        if provider == .systemOne, isLocalhostEndpoint(endpointURL) {
-            return ""
-        }
-        throw CLIError.missingAPIKey
-    }
-
-    private static func normalizedSecret(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
-    }
-
-    private static func isLocalhostEndpoint(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else {
-            return false
-        }
-        return host == "127.0.0.1" || host == "localhost"
-    }
-
-    private static func rubric(_ command: ParsedCommand) throws -> CLIExitCode {
-        guard let action = command.positionals.first else {
-            throw CLIError.usage("rubric expects an action: init or validate")
-        }
-        switch action {
-        case "init":
-            return try rubricInit(command)
-        case "validate":
-            return try rubricValidate(command)
-        default:
-            throw CLIError.usage("unknown rubric action '\(action)'; expected init or validate")
-        }
-    }
-
-    private static func rubricInit(_ command: ParsedCommand) throws -> CLIExitCode {
-        guard command.positionals.count > 1 else {
+    static func rubricInit(_ command: RubricInitCommand) throws {
+        guard let outputPath = command.outputPath else {
             print(DefaultRubric.json)
-            return .success
+            return
         }
-        let outputURL = CLIPath.url(command.positionals[1])
-        if !command.hasFlag("force"), FileManager.default.fileExists(atPath: outputURL.path) {
+        let outputURL = CLIPath.url(outputPath)
+        if !command.force, FileManager.default.fileExists(atPath: outputURL.path) {
             throw CLIError.runtime("rubric already exists at \(outputURL.path); pass --force to overwrite it")
         }
         try FileManager.default.createDirectory(
@@ -455,18 +320,15 @@ enum CLICommands {
         )
         try Data((DefaultRubric.json + "\n").utf8).write(to: outputURL, options: .atomic)
         print("Wrote default rubric: \(outputURL.path)")
-        return .success
     }
 
-    private static func rubricValidate(_ command: ParsedCommand) throws -> CLIExitCode {
-        let rubricURL = CLIPath.url(command.positionals[1])
+    static func rubricValidate(_ command: RubricValidateCommand) throws {
+        let rubricURL = CLIPath.url(command.path)
         let rubric: RubricConfig
         do {
             rubric = try RubricLoader.load(url: rubricURL)
         } catch {
-            CLIFormat.stderr("error: invalid rubric at \(rubricURL.path): \(rubricLoadDiagnostic(error))")
-            CLIFormat.stderr("Fix the JSON or regenerate a starter rubric with: rollpick rubric init \(rubricURL.path) --force")
-            return .usage
+            throw CLIError.invalidRubric(path: rubricURL.path, diagnostic: rubricLoadDiagnostic(error))
         }
 
         let qualityWeightedGates = rubric.hardGates.filter { ($0.qualityWeight ?? 0) > 0 }.map(\.id)
@@ -485,7 +347,7 @@ enum CLICommands {
             cacheableQuestionCount: RubricLoader.questionCacheKeys(for: rubric).count
         )
 
-        if command.hasFlag("json") {
+        if command.json {
             try CLIFormat.printJSON(output)
         } else {
             print("Rubric valid: \(rubricURL.path)")
@@ -505,7 +367,6 @@ enum CLICommands {
             )
             print("Cacheable questions: \(output.cacheableQuestionCount)")
         }
-        return .success
     }
 
     private static func rubricLoadDiagnostic(_ error: Error) -> String {
@@ -537,38 +398,58 @@ enum CLICommands {
         return path.isEmpty ? "root" : path
     }
 
-    private static func report(_ command: ParsedCommand) throws -> CLIExitCode {
-        let reportURL = CLIPath.url(command.positionals[0])
-        let inputReport = try loadReport(at: reportURL)
-        let rubric = try RubricResolver.load(path: command.stringValue("rubric"))
-        let base = rubric.thresholds
-        let policy = ThresholdPolicy(
-            hardRejectThreshold: try command.doubleValue(
-                "hard-reject",
-                default: base.hardRejectThreshold,
-                minimum: 0.01,
-                maximum: 0.99
-            ),
-            minConfidence: try command.doubleValue(
-                "min-confidence",
-                default: base.minConfidence,
-                minimum: 0.01,
-                maximum: 0.99
-            ),
-            pickMinScore: try command.normalizedScoreValue("pick-min", default: base.pickMinScore),
-            reviewMinScore: try command.normalizedScoreValue("review-min", default: base.reviewMinScore),
-            starCutoffs: base.starCutoffs
-        )
-        let updatedReport = DecisionEvaluator().reevaluate(
-            report: inputReport,
-            rubric: rubric,
-            thresholds: policy
-        )
-        let outputURL = command.stringValue("out").map { CLIPath.url($0) }
-        if let outputURL {
-            try CLIFormat.writeJSON(updatedReport, to: outputURL)
+    static func report(_ command: ReportCommand) throws {
+        let loaded = try TriageSessionSupport.load(reportInput: command.reportPath, rubricPath: command.rubric)
+        if let scored = loaded.session.scoredRubricFingerprint, scored != RubricFingerprint.make(for: loaded.session.rubric) {
+            throw CLIError.usage("this session was scored with a different rubric; pass --rubric with the rubric used for the scan")
+        }
+        var session = loaded.session
+        if command.reset {
+            session.resetThresholds()
+        } else {
+            session.updateThresholds(
+                hardReject: command.hardReject ?? session.thresholds.hardRejectThreshold,
+                pick: command.pickMin ?? session.thresholds.pickMinScore,
+                review: command.reviewMin ?? session.thresholds.reviewMinScore,
+                minConfidence: command.minConfidence ?? session.thresholds.minConfidence
+            )
+        }
+        let updatedSession: PersistedCullSession
+        if let madeSession = session.makePersistedSession() {
+            updatedSession = madeSession
+        } else {
+            guard loaded.persisted.evaluations.isEmpty,
+                (loaded.persisted.baseEvaluations ?? []).isEmpty,
+                (loaded.persisted.manualOverrides ?? [:]).isEmpty
+            else {
+                throw CLIError.runtime("session at \(loaded.url.path) has no effective evaluations")
+            }
+            updatedSession = PersistedCullSession(
+                model: loaded.persisted.model,
+                rubricVersion: loaded.persisted.rubricVersion,
+                generatedAt: loaded.persisted.generatedAt,
+                evaluations: [],
+                thresholds: session.thresholds,
+                rubricFingerprint: RubricFingerprint.make(for: session.rubric)
+            )
         }
 
+        let outputURL: URL?
+        if command.write {
+            outputURL = loaded.url
+        } else {
+            outputURL = command.out.map { CLIPath.url($0) }
+        }
+        if let outputURL {
+            try SessionReportStore.save(updatedSession, to: outputURL)
+        }
+
+        let updatedReport = CullReport(
+            model: updatedSession.model,
+            rubricVersion: updatedSession.rubricVersion,
+            generatedAt: updatedSession.generatedAt,
+            evaluations: updatedSession.evaluations
+        )
         let verdicts = verdictCounts(for: updatedReport)
         let starHistogram = starHistogramEntries(for: updatedReport)
         let topPicks = digests(
@@ -587,48 +468,50 @@ enum CLICommands {
                 return lhs.stem < rhs.stem
             }.prefix(5)
         )
+        let manualOverrideCount = updatedSession.manualOverrides?.count ?? 0
 
-        if command.hasFlag("json") {
+        if command.json {
             try CLIFormat.printJSON(
                 ReportSummaryOutput(
                     verdicts: verdicts,
                     starHistogram: starHistogram,
                     topPicks: topPicks,
                     topRejects: topRejects,
-                    outputPath: outputURL?.path
+                    outputPath: outputURL?.path,
+                    manualOverrideCount: manualOverrideCount
                 )
             )
         } else {
             print("Verdicts: picks \(verdicts.pick), review \(verdicts.review), rejects \(verdicts.reject)")
             print("Stars: \(starHistogram.map { "\($0.stars):\($0.count)" }.joined(separator: " "))")
+            print("Manual overrides: \(manualOverrideCount)")
             printDigestSection(title: "Top picks", digests: topPicks)
             printDigestSection(title: "Top rejects", digests: topRejects)
             if let outputURL {
-                print("Updated report: \(outputURL.path)")
+                print("Updated session: \(outputURL.path)")
             } else {
-                print("Updated report not written; pass --out <path> to save it")
+                print("Updated session not written; pass --write or --out <path> to save it")
             }
         }
-        return .success
     }
 
-    private static func apply(_ command: ParsedCommand) async throws -> CLIExitCode {
-        let reportURL = CLIPath.url(command.positionals[0])
+    static func apply(_ command: ApplyCommand) async throws {
+        let reportURL = TriageSessionSupport.reportURL(for: command.reportPath)
         let report = try loadReport(at: reportURL)
         var assetRootURL = reportURL.deletingLastPathComponent()
         if assetRootURL.lastPathComponent == ".rollpick" {
             assetRootURL.deleteLastPathComponent()
         }
-        if let assetRoot = command.stringValue("asset-root") {
+        if let assetRoot = command.assetRoot {
             assetRootURL = try validatedDirectoryURL(assetRoot)
         }
         let assets = try DirectoryScanner().scan(rootURL: assetRootURL)
         let options = ApplyOptions(
-            writeXMP: command.hasFlag("xmp"),
+            writeXMP: command.xmp,
             embedJPEGXMP: false,
-            writeFinderTags: command.hasFlag("finder-tags"),
-            writePhotoKitRatings: command.hasFlag("photos"),
-            dryRun: !command.hasFlag("yes")
+            writeFinderTags: command.finderTags,
+            writePhotoKitRatings: command.photos,
+            dryRun: !command.yes
         )
         let summary = await ApplyCoordinator().apply(
             evaluations: report.evaluations,
@@ -636,7 +519,7 @@ enum CLICommands {
             options: options
         )
 
-        if command.hasFlag("json") {
+        if command.json {
             try CLIFormat.printJSON(summary)
         } else {
             print(summary.dryRun ? "Apply preview (dry-run)" : "Apply results")
@@ -670,26 +553,25 @@ enum CLICommands {
             }
         }
 
-        return summary.errors.isEmpty && summary.failedCount == 0 ? .success : .applyFailed
+        if !summary.errors.isEmpty || summary.failedCount != 0 {
+            throw CLIError.applyFailed
+        }
     }
 
-    private static func evaluate(_ command: ParsedCommand) throws -> CLIExitCode {
+    static func evaluate(_ command: EvalCommand) throws {
         let runner = EvalRunner()
-        let manifest = try runner.loadManifest(url: CLIPath.url(command.positionals[0]))
-        guard let reportPath = command.stringValue("report") else {
-            throw CLIError.usage("eval requires --report <report.json>")
-        }
-        let report = try loadReport(at: CLIPath.url(reportPath))
+        let manifest = try runner.loadManifest(url: CLIPath.url(command.manifestPath))
+        let report = try loadReport(at: CLIPath.url(command.reportPath))
         let metrics = runner.evaluate(manifest: manifest, report: report)
         var sweepRows: [SweepRow]?
-        if command.hasFlag("sweep") {
-            let rubric = try RubricResolver.load(path: command.stringValue("rubric"))
+        if command.sweep {
+            let rubric = try RubricResolver.load(path: command.rubric)
             sweepRows = runner.sweepThresholds(manifest: manifest, report: report, rubric: rubric).map {
                 SweepRow(threshold: $0.threshold, precision: $0.precision, recall: $0.recall, f1: $0.f1)
             }
         }
 
-        if command.hasFlag("json") {
+        if command.json {
             try CLIFormat.printJSON(EvalCommandOutput(metrics: metrics, sweep: sweepRows))
         } else {
             print("ROC-AUC: \(CLIFormat.decimal(metrics.auc))")
@@ -729,13 +611,12 @@ enum CLICommands {
                 }
             }
         }
-        return .success
     }
 
-    private static func bench(_ command: ParsedCommand) async throws -> CLIExitCode {
-        let rootURL = try validatedDirectoryURL(command.positionals[0])
-        let maximumPixelSize = try command.integerValue("max-px", default: 1_536)
-        let limit = try command.optionalIntegerValue("limit")
+    static func bench(_ command: BenchCommand) async throws {
+        let rootURL = try validatedDirectoryURL(command.directory)
+        let maximumPixelSize = command.maximumPixelSize
+        let limit = command.limit
         var assets = try DirectoryScanner().scan(rootURL: rootURL)
         if let limit {
             assets = Array(assets.prefix(limit))
@@ -754,7 +635,7 @@ enum CLICommands {
 
         let extractor = ImageIORenditionExtractor()
         let visionExtractor = VisionFeaturePrintExtractor()
-        let benchmarkVision = command.hasFlag("vision")
+        let benchmarkVision = command.vision
         var measurements: [BenchMeasurement] = []
         for fileURL in fileURLs {
             let fileAsset = LogicalAsset(
@@ -795,7 +676,7 @@ enum CLICommands {
         let rows = Dictionary(grouping: measurements) { $0.format }.map { format, rows in
             benchOutput(for: format, measurements: rows)
         }.sorted { $0.format < $1.format }
-        if command.hasFlag("json") {
+        if command.json {
             try CLIFormat.printJSON(
                 BenchCommandOutput(
                     directory: rootURL.path,
@@ -833,7 +714,6 @@ enum CLICommands {
                 print(line)
             }
         }
-        return .success
     }
 
     private static func validatedDirectoryURL(_ path: String) throws -> URL {
@@ -845,7 +725,7 @@ enum CLICommands {
         return url
     }
 
-    private static func loadReport(at url: URL) throws -> CullReport {
+    static func loadReport(at url: URL) throws -> CullReport {
         do {
             return try JSONDecoder().decode(CullReport.self, from: Data(contentsOf: url))
         } catch {

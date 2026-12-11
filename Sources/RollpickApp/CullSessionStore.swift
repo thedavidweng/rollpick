@@ -19,23 +19,9 @@ struct PhotoGridRow: Equatable, Sendable {
     }
 }
 
-struct ManualTriageOverride: Codable, Equatable, Sendable {
-    var verdict: CullVerdict?
-    var starRating: Int?
-
-    var isEmpty: Bool {
-        verdict == nil && starRating == nil
-    }
-}
-
 private struct TriageSnapshot: Sendable {
-    let rubric: RubricConfig
     let customRubricPath: String?
-    let thresholds: ThresholdPolicy
-    let aiReport: CullReport?
-    let currentReport: CullReport?
-    let baseEvaluationsByStem: [String: PhotoEvaluation]
-    let overridesByStem: [String: ManualTriageOverride]
+    let session: TriageSession
 }
 
 @MainActor
@@ -58,25 +44,15 @@ final class CullSessionStore {
         }
     }
 
-    enum BurstKeepResult: Equatable {
-        case notInBurst
-        case kept(rejectedCount: Int)
-    }
+    typealias BurstKeepResult = TriageSession.BurstKeepResult
 
-    private(set) var rubric: RubricConfig
+    private var session: TriageSession
     private(set) var customRubricPath: String?
-    private let evaluator = DecisionEvaluator()
     /// Every triage, threshold, and rubric change registers a snapshot here so it can be undone.
     var undoManager: UndoManager?
 
     private(set) var rootURL: URL?
     private(set) var assets: [LogicalAsset] = []
-    private(set) var aiReport: CullReport?
-    private(set) var currentReport: CullReport?
-    private(set) var thresholds: ThresholdPolicy
-    private var baseEvaluationsByStem: [String: PhotoEvaluation] = [:]
-    private var overridesByStem: [String: ManualTriageOverride] = [:]
-    private(set) var evaluationsByStem: [String: PhotoEvaluation] = [:]
 
     var filter: Filter = .all {
         didSet { notifyIfChanged(oldValue: oldValue) }
@@ -86,9 +62,20 @@ final class CullSessionStore {
     var onTriageStateChange: (@MainActor () -> Void)?
 
     init(rubric: RubricConfig, customRubricPath: String? = nil) {
-        self.rubric = rubric
+        self.session = TriageSession(rubric: rubric)
         self.customRubricPath = customRubricPath
-        self.thresholds = rubric.thresholds
+    }
+
+    var rubric: RubricConfig {
+        session.rubric
+    }
+
+    var thresholds: ThresholdPolicy {
+        session.thresholds
+    }
+
+    private var evaluationsByStem: [String: PhotoEvaluation] {
+        session.evaluationsByStem
     }
 
     var rubricDisplayName: String {
@@ -99,7 +86,7 @@ final class CullSessionStore {
     }
 
     var hasAIReport: Bool {
-        aiReport != nil
+        session.hasReport
     }
 
     func count(for filter: Filter) -> Int {
@@ -164,12 +151,11 @@ final class CullSessionStore {
     func loadFolder(rootURL: URL, assets: [LogicalAsset]) {
         self.rootURL = rootURL
         self.assets = assets
-        aiReport = nil
-        currentReport = nil
-        baseEvaluationsByStem = [:]
-        overridesByStem = [:]
-        evaluationsByStem = [:]
-        thresholds = rubric.thresholds
+        session = TriageSession(
+            rubric: rubric,
+            stemOrder: assets.map(\.captureStem),
+            assetBurstGroupIDs: burstGroupIDsByStem()
+        )
         undoManager?.removeAllActions()
         notify()
     }
@@ -179,28 +165,27 @@ final class CullSessionStore {
             return
         }
         registerUndo("Change Rubric")
-        rubric = newRubric
         customRubricPath = customPath
         RubricSettingsStore.customRubricPath = customPath
-        thresholds = newRubric.thresholds
-        aiReport = nil
-        currentReport = nil
-        baseEvaluationsByStem = [:]
-        overridesByStem = [:]
-        evaluationsByStem = [:]
+        session = TriageSession(
+            rubric: newRubric,
+            stemOrder: assets.map(\.captureStem),
+            assetBurstGroupIDs: burstGroupIDsByStem()
+        )
         notify()
     }
 
     func installAIReport(_ report: CullReport) {
         undoManager?.removeAllActions()
         synchronizeAssetBurstGroups(with: report.evaluations)
-        aiReport = report
-        currentReport = report
-        baseEvaluationsByStem = Dictionary(
-            report.evaluations.map { ($0.stem, $0) },
-            uniquingKeysWith: { first, _ in first }
+        session = TriageSession(
+            report: report,
+            rubric: rubric,
+            thresholds: session.thresholds,
+            stemOrder: assets.map(\.captureStem),
+            assetBurstGroupIDs: burstGroupIDsByStem()
         )
-        rebuildEffectiveEvaluations()
+        notify()
     }
 
     @discardableResult
@@ -221,25 +206,23 @@ final class CullSessionStore {
 
         undoManager?.removeAllActions()
         synchronizeAssetBurstGroups(with: effectiveEvaluations)
-        aiReport = CullReport(
+        let filteredPersisted = PersistedCullSession(
             model: persisted.model,
             rubricVersion: persisted.rubricVersion,
             generatedAt: persisted.generatedAt,
-            evaluations: baseEvaluations
+            evaluations: effectiveEvaluations,
+            baseEvaluations: baseEvaluations,
+            manualOverrides: restoredOverrides.isEmpty ? nil : restoredOverrides,
+            thresholds: persisted.thresholds,
+            rubricFingerprint: persisted.rubricFingerprint
         )
-        currentReport = CullReport(
-            model: persisted.model,
-            rubricVersion: persisted.rubricVersion,
-            generatedAt: persisted.generatedAt,
-            evaluations: effectiveEvaluations
+        session = TriageSession(
+            persisted: filteredPersisted,
+            rubric: rubric,
+            stemOrder: assets.map(\.captureStem),
+            assetBurstGroupIDs: burstGroupIDsByStem()
         )
-        thresholds = persisted.thresholds ?? rubric.thresholds
-        baseEvaluationsByStem = Dictionary(
-            baseEvaluations.map { ($0.stem, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        overridesByStem = restoredOverrides
-        rebuildEffectiveEvaluations()
+        notify()
         return true
     }
 
@@ -248,24 +231,8 @@ final class CullSessionStore {
         if registersUndo {
             registerThresholdUndoPoint()
         }
-        thresholds = ThresholdPolicy(
-            hardRejectThreshold: hardReject,
-            minConfidence: thresholds.minConfidence,
-            pickMinScore: pick,
-            reviewMinScore: review,
-            starCutoffs: thresholds.starCutoffs
-        )
-        guard let aiReport else {
-            notify()
-            return
-        }
-        let reevaluated = evaluator.reevaluate(report: aiReport, rubric: rubric, thresholds: thresholds)
-        currentReport = reevaluated
-        baseEvaluationsByStem = Dictionary(
-            reevaluated.evaluations.map { ($0.stem, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        rebuildEffectiveEvaluations()
+        session.updateThresholds(hardReject: hardReject, pick: pick, review: review)
+        notify()
     }
 
     func registerThresholdUndoPoint() {
@@ -274,18 +241,12 @@ final class CullSessionStore {
 
     func resetThresholds() {
         registerUndo("Reset Thresholds")
-        updateThresholds(
-            hardReject: rubric.thresholds.hardRejectThreshold,
-            pick: rubric.thresholds.pickMinScore,
-            review: rubric.thresholds.reviewMinScore,
-            registersUndo: false
-        )
+        session.resetThresholds()
+        notify()
     }
 
     var thresholdsMatchRubric: Bool {
-        thresholds.hardRejectThreshold == rubric.thresholds.hardRejectThreshold
-            && thresholds.pickMinScore == rubric.thresholds.pickMinScore
-            && thresholds.reviewMinScore == rubric.thresholds.reviewMinScore
+        thresholds == rubric.thresholds
     }
 
     func evaluation(for stem: String) -> PhotoEvaluation? {
@@ -301,13 +262,8 @@ final class CullSessionStore {
             return
         }
         registerUndo(actionName)
-        for (stem, verdict) in verdicts {
-            var override = overridesByStem[stem] ?? ManualTriageOverride()
-            override.verdict = verdict
-            overridesByStem[stem] = override
-            ensureBaseEvaluation(for: stem)
-        }
-        rebuildEffectiveEvaluations()
+        try! session.setVerdicts(verdicts)
+        notify()
         onTriageStateChange?()
     }
 
@@ -320,55 +276,27 @@ final class CullSessionStore {
 
     /// Picks `stem` and rejects every other frame of its burst in one undoable step.
     func keepBestOfBurst(_ stem: String) -> BurstKeepResult {
-        guard let burstGroupID = evaluationsByStem[stem]?.burstGroupID
-            ?? assets.first(where: { $0.captureStem == stem })?.burstGroupID
-        else {
-            return .notInBurst
+        var updatedSession = session
+        let result = try! updatedSession.keepBestOfBurst(stem)
+        guard case .kept = result else {
+            return result
         }
-        let others = assets.filter {
-            $0.captureStem != stem && (evaluationsByStem[$0.captureStem]?.burstGroupID ?? $0.burstGroupID) == burstGroupID
-        }
-        guard !others.isEmpty else {
-            return .notInBurst
-        }
-        var verdicts = Dictionary(uniqueKeysWithValues: others.map { ($0.captureStem, CullVerdict.reject) })
-        verdicts[stem] = .pick
-        setVerdicts(verdicts, actionName: "Keep Best of Burst")
-        return .kept(rejectedCount: others.count)
+        registerUndo("Keep Best of Burst")
+        session = updatedSession
+        notify()
+        onTriageStateChange?()
+        return result
     }
 
     func setStarRating(_ rating: Int, for stem: String) {
         registerUndo(rating == 0 ? "Clear Rating" : "Rate \(rating) Stars")
-        var override = overridesByStem[stem] ?? ManualTriageOverride()
-        override.starRating = min(5, max(0, rating))
-        overridesByStem[stem] = override
-        ensureBaseEvaluation(for: stem)
-        rebuildEffectiveEvaluations()
+        try! session.setStarRating(rating, for: stem)
+        notify()
         onTriageStateChange?()
     }
 
     func makePersistedSession() -> PersistedCullSession? {
-        let stems = assets.map(\.captureStem)
-        let effectiveEvaluations = stems.compactMap { evaluationsByStem[$0] }
-        guard !effectiveEvaluations.isEmpty else {
-            return nil
-        }
-        let baseEvaluations = stems.compactMap { baseEvaluationsByStem[$0] }
-        let manualOverrides = overridesByStem.reduce(into: [String: ManualTriageOverride]()) { result, pair in
-            if evaluationsByStem[pair.key] != nil, !pair.value.isEmpty {
-                result[pair.key] = pair.value
-            }
-        }
-        return PersistedCullSession(
-            model: currentReport?.model ?? aiReport?.model ?? "manual",
-            rubricVersion: currentReport?.rubricVersion ?? aiReport?.rubricVersion ?? rubric.version,
-            generatedAt: currentReport?.generatedAt ?? aiReport?.generatedAt ?? Date(),
-            evaluations: effectiveEvaluations,
-            baseEvaluations: manualOverrides.isEmpty ? nil : baseEvaluations,
-            manualOverrides: manualOverrides.isEmpty ? nil : manualOverrides,
-            thresholds: thresholds,
-            rubricFingerprint: RubricFingerprint.make(for: rubric)
-        )
+        session.makePersistedSession()
     }
 
     private func registerUndo(_ actionName: String) {
@@ -376,13 +304,8 @@ final class CullSessionStore {
             return
         }
         let snapshot = TriageSnapshot(
-            rubric: rubric,
             customRubricPath: customRubricPath,
-            thresholds: thresholds,
-            aiReport: aiReport,
-            currentReport: currentReport,
-            baseEvaluationsByStem: baseEvaluationsByStem,
-            overridesByStem: overridesByStem
+            session: session
         )
         undoManager.registerUndo(withTarget: self) { store in
             MainActor.assumeIsolated {
@@ -394,86 +317,13 @@ final class CullSessionStore {
 
     private func restore(_ snapshot: TriageSnapshot, actionName: String) {
         registerUndo(actionName)
-        rubric = snapshot.rubric
         if customRubricPath != snapshot.customRubricPath {
             customRubricPath = snapshot.customRubricPath
             RubricSettingsStore.customRubricPath = snapshot.customRubricPath
         }
-        thresholds = snapshot.thresholds
-        aiReport = snapshot.aiReport
-        currentReport = snapshot.currentReport
-        baseEvaluationsByStem = snapshot.baseEvaluationsByStem
-        overridesByStem = snapshot.overridesByStem
-        rebuildEffectiveEvaluations()
-        onTriageStateChange?()
-    }
-
-    private func ensureBaseEvaluation(for stem: String) {
-        guard baseEvaluationsByStem[stem] == nil, let asset = assets.first(where: { $0.captureStem == stem }) else {
-            return
-        }
-        baseEvaluationsByStem[stem] = PhotoEvaluation(
-            assetID: asset.captureStem,
-            stem: asset.captureStem,
-            verdict: .review,
-            starRating: 0,
-            colorLabel: .yellow,
-            gateResults: [:],
-            scoreResults: [:],
-            weightedScore: 0,
-            minConfidence: 0,
-            rejectReasons: ["manual"],
-            isBurstChampion: false,
-            burstGroupID: asset.burstGroupID,
-            evaluatedAt: Date()
-        )
-    }
-
-    private func rebuildEffectiveEvaluations() {
-        var rebuilt: [String: PhotoEvaluation] = [:]
-        for (stem, evaluation) in baseEvaluationsByStem {
-            rebuilt[stem] = applying(overridesByStem[stem], to: evaluation)
-        }
-        evaluationsByStem = rebuilt
-        if let currentReport {
-            self.currentReport = CullReport(
-                model: currentReport.model,
-                rubricVersion: currentReport.rubricVersion,
-                generatedAt: currentReport.generatedAt,
-                evaluations: evaluatedRowsForOutput
-            )
-        }
+        session = snapshot.session
         notify()
-    }
-
-    private func applying(_ override: ManualTriageOverride?, to evaluation: PhotoEvaluation) -> PhotoEvaluation {
-        guard let override else {
-            return evaluation
-        }
-        let verdict = override.verdict ?? evaluation.verdict
-        let colorLabel: MetadataColorLabel
-        switch verdict {
-        case .pick: colorLabel = .green
-        case .review: colorLabel = .yellow
-        case .reject: colorLabel = .red
-        }
-        return PhotoEvaluation(
-            assetID: evaluation.assetID,
-            stem: evaluation.stem,
-            verdict: verdict,
-            starRating: override.starRating ?? evaluation.starRating,
-            colorLabel: colorLabel,
-            gateResults: evaluation.gateResults,
-            scoreResults: evaluation.scoreResults,
-            weightedScore: evaluation.weightedScore,
-            minConfidence: evaluation.minConfidence,
-            rejectReasons: evaluation.rejectReasons,
-            isBurstChampion: evaluation.isBurstChampion,
-            burstGroupID: evaluation.burstGroupID,
-            tokenUsage: evaluation.tokenUsage,
-            cachedQuestionCount: evaluation.cachedQuestionCount,
-            evaluatedAt: evaluation.evaluatedAt
-        )
+        onTriageStateChange?()
     }
 
     private func synchronizeAssetBurstGroups(with evaluations: [PhotoEvaluation]) {
@@ -502,6 +352,16 @@ final class CullSessionStore {
                 fileSizeBytes: asset.fileSizeBytes
             )
         }
+    }
+
+    private func burstGroupIDsByStem() -> [String: String] {
+        var result: [String: String] = [:]
+        for asset in assets {
+            if let burstGroupID = asset.burstGroupID {
+                result[asset.captureStem] = burstGroupID
+            }
+        }
+        return result
     }
 
     private func uniqueEvaluations(_ evaluations: [PhotoEvaluation]) -> [PhotoEvaluation] {

@@ -1,0 +1,222 @@
+import Foundation
+import Testing
+
+@testable import RollpickCore
+
+struct TriageSessionTests {
+    @Test func persistedSessionRoundTripsAndPlainCullReportDecodes() throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rollpick-triage-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let rubric = makeRubric()
+        let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)
+        let effective = makeEvaluation(stem: "frame-a", verdict: .pick, starRating: 5, weightedScore: 0.6)
+        let persisted = PersistedCullSession(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            evaluations: [effective],
+            baseEvaluations: [base],
+            manualOverrides: ["frame-a": ManualTriageOverride(verdict: .pick, starRating: 5)],
+            thresholds: rubric.thresholds,
+            rubricFingerprint: "test-fingerprint"
+        )
+
+        try SessionReportStore.save(persisted, rootURL: rootURL)
+        let reportURL = SessionReportStore.reportURL(for: rootURL)
+
+        #expect(try SessionReportStore.load(url: reportURL) == persisted)
+        #expect(try SessionReportStore.load(rootURL: rootURL) == persisted)
+
+        var restored = TriageSession(persisted: persisted, rubric: rubric)
+        #expect(restored.evaluationsByStem["frame-a"]?.verdict == .pick)
+        #expect(restored.evaluationsByStem["frame-a"]?.starRating == 5)
+        try restored.clearOverrides(for: "frame-a")
+        #expect(restored.evaluationsByStem["frame-a"] == base)
+
+        let plainReport = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            evaluations: [base]
+        )
+        let plainData = try JSONEncoder().encode(plainReport)
+        let decodedPlain = try JSONDecoder().decode(PersistedCullSession.self, from: plainData)
+        #expect(decodedPlain.evaluations == [base])
+        #expect(decodedPlain.baseEvaluations == nil)
+        #expect(decodedPlain.manualOverrides == nil)
+        #expect(decodedPlain.thresholds == nil)
+        #expect(decodedPlain.rubricFingerprint == nil)
+    }
+
+    @Test func verdictAndStarOverridesChangeEffectiveEvaluationOnly() throws {
+        let rubric = makeRubric()
+        let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)
+        var session = TriageSession(
+            report: CullReport(model: "test-model", rubricVersion: rubric.version, generatedAt: fixedDate(), evaluations: [base]),
+            rubric: rubric
+        )
+
+        try session.setVerdict(.pick, for: "frame-a")
+        try session.setStarRating(4, for: "frame-a")
+
+        #expect(session.baseEvaluationsByStem["frame-a"] == base)
+        #expect(session.evaluationsByStem["frame-a"]?.verdict == .pick)
+        #expect(session.evaluationsByStem["frame-a"]?.colorLabel == .green)
+        #expect(session.evaluationsByStem["frame-a"]?.starRating == 4)
+
+        try session.setStarRating(0, for: "frame-a")
+        #expect(session.evaluationsByStem["frame-a"]?.starRating == 0)
+
+        let persisted = try #require(session.makePersistedSession())
+        #expect(persisted.evaluations.count == 1)
+        #expect(persisted.baseEvaluations == [base])
+        #expect(persisted.manualOverrides?["frame-a"] == ManualTriageOverride(verdict: .pick, starRating: 0))
+        #expect(persisted.thresholds == rubric.thresholds)
+    }
+
+    @Test func editsKeepTheFingerprintOfTheRubricThatScoredTheSession() throws {
+        let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)
+        let persisted = PersistedCullSession(
+            model: "test-model",
+            rubricVersion: "custom",
+            generatedAt: fixedDate(),
+            evaluations: [base],
+            baseEvaluations: nil,
+            manualOverrides: nil,
+            thresholds: nil,
+            rubricFingerprint: "scored-with-custom-rubric"
+        )
+        var session = TriageSession(persisted: persisted, rubric: makeRubric())
+
+        try session.setVerdict(.pick, for: "frame-a")
+        session.updateThresholds(hardReject: 0.7, pick: 0.5, review: 0.3)
+
+        #expect(session.makePersistedSession()?.rubricFingerprint == "scored-with-custom-rubric")
+    }
+
+    @Test func clearingOverridesReturnsToBaseEvaluation() throws {
+        let rubric = makeRubric()
+        let base = makeEvaluation(stem: "frame-a", verdict: .reject, starRating: 0, weightedScore: 0.2)
+        var session = TriageSession(
+            report: CullReport(model: "test-model", rubricVersion: rubric.version, generatedAt: fixedDate(), evaluations: [base]),
+            rubric: rubric
+        )
+        try session.setVerdict(.pick, for: "frame-a")
+        try session.setStarRating(5, for: "frame-a")
+
+        try session.clearOverrides(for: "frame-a")
+
+        #expect(session.overridesByStem["frame-a"] == nil)
+        #expect(session.evaluationsByStem["frame-a"] == base)
+    }
+
+    @Test func keepBestOfBurstRejectsSiblingsAndUsesAssetBurstFallback() throws {
+        let rubric = makeRubric()
+        let evaluations = [
+            makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6, burstGroupID: "burst-1"),
+            makeEvaluation(stem: "frame-b", verdict: .review, starRating: 2, weightedScore: 0.6),
+            makeEvaluation(stem: "frame-c", verdict: .review, starRating: 2, weightedScore: 0.6),
+        ]
+        var session = TriageSession(
+            report: CullReport(model: "test-model", rubricVersion: rubric.version, generatedAt: fixedDate(), evaluations: evaluations),
+            rubric: rubric,
+            assetBurstGroupIDs: ["frame-b": "burst-1"]
+        )
+
+        let result = try session.keepBestOfBurst("frame-a")
+
+        #expect(result == .kept(rejectedCount: 1))
+        #expect(session.evaluationsByStem["frame-a"]?.verdict == .pick)
+        #expect(session.evaluationsByStem["frame-b"]?.verdict == .reject)
+        #expect(session.evaluationsByStem["frame-c"]?.verdict == .review)
+        #expect(try session.keepBestOfBurst("frame-c") == .notInBurst)
+    }
+
+    @Test func rethresholdingPreservesManualOverridesAndResetRestoresRubric() throws {
+        let rubric = makeRubric(pickMinScore: 0.9)
+        let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.8)
+        var session = TriageSession(
+            report: CullReport(model: "test-model", rubricVersion: rubric.version, generatedAt: fixedDate(), evaluations: [base]),
+            rubric: rubric
+        )
+        try session.setVerdict(.reject, for: "frame-a")
+
+        session.updateThresholds(hardReject: 0.8, pick: 0.7, review: 0.4, minConfidence: 0.7)
+
+        #expect(session.thresholds.minConfidence == 0.7)
+        #expect(session.baseEvaluationsByStem["frame-a"]?.verdict == .pick)
+        #expect(session.evaluationsByStem["frame-a"]?.verdict == .reject)
+        #expect(session.overridesByStem["frame-a"]?.verdict == .reject)
+
+        try session.clearOverrides(for: "frame-a")
+        #expect(session.evaluationsByStem["frame-a"]?.verdict == .pick)
+
+        session.resetThresholds()
+        #expect(session.thresholds == rubric.thresholds)
+    }
+
+    @Test func unknownStemsThrowClearError() throws {
+        var session = TriageSession(rubric: makeRubric(), stemOrder: ["frame-a"])
+
+        do {
+            try session.setVerdict(.pick, for: "missing")
+            Issue.record("unknown stems must throw")
+        } catch TriageSessionError.unknownStem(let stem) {
+            #expect(stem == "missing")
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+    }
+
+    private func makeRubric(pickMinScore: Double = 0.7) -> RubricConfig {
+        RubricConfig(
+            version: "test-rubric",
+            model: "test-model",
+            resolution: .high,
+            hardGates: [],
+            aestheticScores: [],
+            burstComparison: ChoiceQuestionSpec(
+                id: "burst",
+                instructions: "choose the best frame",
+                minimumFrames: 2,
+                maximumFrames: 6,
+                tieBreakers: []
+            ),
+            thresholds: ThresholdPolicy(
+                hardRejectThreshold: 0.8,
+                minConfidence: 0.55,
+                pickMinScore: pickMinScore,
+                reviewMinScore: 0.4,
+                starCutoffs: StarRatingCutoffs(one: 0.2, two: 0.4, three: 0.6, four: 0.8, five: 0.95)
+            )
+        )
+    }
+
+    private func makeEvaluation(
+        stem: String,
+        verdict: CullVerdict,
+        starRating: Int,
+        weightedScore: Double,
+        burstGroupID: String? = nil
+    ) -> PhotoEvaluation {
+        PhotoEvaluation(
+            assetID: stem,
+            stem: stem,
+            verdict: verdict,
+            starRating: starRating,
+            colorLabel: verdict == .reject ? .red : .yellow,
+            gateResults: [:],
+            scoreResults: [:],
+            weightedScore: weightedScore,
+            minConfidence: 0.55,
+            isBurstChampion: false,
+            burstGroupID: burstGroupID,
+            evaluatedAt: fixedDate()
+        )
+    }
+
+    private func fixedDate() -> Date {
+        Date(timeIntervalSince1970: 1_700_000_000)
+    }
+}

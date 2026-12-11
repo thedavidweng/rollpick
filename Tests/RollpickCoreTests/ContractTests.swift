@@ -8,7 +8,7 @@ struct ContractTests {
         let referenceURL = defaultRubricURL()
         let root = referenceURL.deletingLastPathComponent().deletingLastPathComponent()
         let expected = try canonicalJSON(Data(contentsOf: referenceURL))
-        for path in ["Sources/RollpickApp/EmbeddedRubric.swift", "Sources/RollpickCLI/DefaultRubric.swift"] {
+        for path in ["Sources/RollpickApp/EmbeddedRubric.swift", "Sources/RollpickCLIKit/DefaultRubric.swift"] {
             let source = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
             let pieces = source.components(separatedBy: "#\"\"\"\n")
             let embedded = try #require(pieces.count == 2 ? pieces.last : nil, "Expected one embedded rubric in \(path)")

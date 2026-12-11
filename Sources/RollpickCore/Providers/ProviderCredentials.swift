@@ -39,7 +39,11 @@ public struct PastedAPIKey: Sendable, Equatable {
     private static func clean(_ line: String) -> String {
         var value = line.trimmingCharacters(in: .whitespacesAndNewlines)
         value = stripPrefix(#"^export\s+"#, from: value)
-        value = stripPrefix(#"^[A-Za-z_][A-Za-z0-9_]*(?:\s*=\s*|:\s+)"#, from: value)
+        // `NAME=value` or `NAME: value`, but never the `=` padding at the end of a base64 token.
+        let unassigned = stripPrefix(#"^[A-Za-z_][A-Za-z0-9_]*(?:\s*=(?!=)\s*|:\s+)"#, from: value)
+        if !unassigned.isEmpty {
+            value = unassigned
+        }
         value = stripPrefix(#"^(?:authorization|x-goog-api-key):\s+"#, from: value, caseInsensitive: true)
         value = stripPrefix(#"^bearer\s+"#, from: value, caseInsensitive: true)
         value = value.trimmingCharacters(in: .whitespacesAndNewlines)

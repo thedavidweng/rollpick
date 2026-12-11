@@ -34,6 +34,12 @@ struct ProviderCredentialsTests {
         }
     }
 
+    @Test func keepsBase64PaddingInCustomTokens() throws {
+        #expect(PastedAPIKey("YWJjZA==")?.key == "YWJjZA==")
+        #expect(PastedAPIKey("YWJjZGU=")?.key == "YWJjZGU=")
+        #expect(PastedAPIKey("ROLLPICK_API_KEY=YWJjZA==")?.key == "YWJjZA==")
+    }
+
     @Test func picksFirstKnownKeyFromMultilinePaste() throws {
         let pasted = """
             OTHER_API_KEY=not-a-provider-key
