@@ -463,23 +463,10 @@ final class InspectorViewController: NSViewController {
         header.orientation = .horizontal
         header.spacing = 6
 
-        let bar = NSLevelIndicator()
-        bar.levelIndicatorStyle = .continuousCapacity
-        bar.minValue = 0
-        bar.maxValue = 1
-        bar.doubleValue = clamped
-        bar.controlSize = .small
-        bar.fillColor = .controlAccentColor
-        if let gateThreshold {
-            bar.fillColor = .secondaryLabelColor
-            bar.criticalValue = gateThreshold
-            bar.criticalFillColor = .systemRed
-            bar.warningValue = gateThreshold
-            bar.warningFillColor = .systemRed
-            if clamped >= gateThreshold {
-                label.textColor = .systemRed
-                number.textColor = .systemRed
-            }
+        let bar = ScoreBarView(value: clamped, threshold: gateThreshold)
+        if let gateThreshold, clamped >= gateThreshold {
+            label.textColor = .systemRed
+            number.textColor = .systemRed
         }
         var tooltip = gateThreshold.map { "Rejects at \(Int(($0 * 100).rounded()))%" } ?? "Out of 100"
         if let confidence {
@@ -658,5 +645,47 @@ extension CullVerdict {
         case .review: "U"
         case .reject: "X"
         }
+    }
+}
+
+/// Thin score track. Gate bars mark their reject threshold and turn red once the answer reaches it.
+@MainActor
+final class ScoreBarView: NSView {
+    private let value: Double
+    private let threshold: Double?
+
+    init(value: Double, threshold: Double?) {
+        self.value = value
+        self.threshold = threshold
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 6).isActive = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = bounds.insetBy(dx: 0, dy: 1)
+        let radius = track.height / 2
+        NSColor.quaternaryLabelColor.setFill()
+        NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).fill()
+
+        let flagged = threshold.map { value >= $0 } ?? false
+        let fill: NSColor = threshold == nil ? .controlAccentColor : (flagged ? .systemRed : .secondaryLabelColor)
+        fill.setFill()
+        var filled = track
+        filled.size.width = max(track.height, track.width * value)
+        NSBezierPath(roundedRect: filled, xRadius: radius, yRadius: radius).fill()
+
+        guard let threshold else {
+            return
+        }
+        NSColor.labelColor.setFill()
+        let x = (track.minX + track.width * threshold).rounded() - 0.5
+        NSRect(x: x, y: bounds.minY, width: 1, height: bounds.height).fill()
     }
 }
