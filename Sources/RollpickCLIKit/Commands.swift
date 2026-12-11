@@ -515,8 +515,21 @@ enum CLICommands {
                 minConfidence: command.minConfidence ?? session.thresholds.minConfidence
             )
         }
-        guard let updatedSession = session.makePersistedSession() else {
-            throw CLIError.runtime("session at \(loaded.url.path) contains no evaluations")
+        let updatedSession: PersistedCullSession
+        if let madeSession = session.makePersistedSession() {
+            updatedSession = madeSession
+        } else {
+            guard loaded.persisted.evaluations.isEmpty, (loaded.persisted.baseEvaluations ?? []).isEmpty else {
+                throw CLIError.runtime("session at \(loaded.url.path) has no effective evaluations")
+            }
+            updatedSession = PersistedCullSession(
+                model: loaded.persisted.model,
+                rubricVersion: loaded.persisted.rubricVersion,
+                generatedAt: loaded.persisted.generatedAt,
+                evaluations: [],
+                thresholds: session.thresholds,
+                rubricFingerprint: RubricFingerprint.make(for: session.rubric)
+            )
         }
 
         let outputURL: URL?

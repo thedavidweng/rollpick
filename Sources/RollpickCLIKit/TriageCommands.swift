@@ -3,6 +3,7 @@ import RollpickCore
 
 struct LoadedTriageSession {
     let url: URL
+    let persisted: PersistedCullSession
     let session: TriageSession
 }
 
@@ -123,6 +124,7 @@ enum TriageSessionSupport {
         let rubric = try RubricResolver.load(path: rubricPath)
         return LoadedTriageSession(
             url: reportURL,
+            persisted: persisted,
             session: TriageSession(persisted: persisted, rubric: rubric)
         )
     }
