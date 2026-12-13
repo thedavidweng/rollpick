@@ -71,6 +71,14 @@ class SettingsPaneViewController: NSViewController {
 
 @MainActor
 final class GeneralSettingsViewController: SettingsPaneViewController {
+    private let location = NSPopUpButton(frame: .zero, pullsDown: false)
+
+    override func viewWillAppear() {
+        // The CLI can change this setting while the app runs.
+        location.selectItem(at: SessionReportStore(defaults: .standard).location == .photoFolder ? 0 : 1)
+        super.viewWillAppear()
+    }
+
     override func loadView() {
         let autoAdvance = NSButton(checkboxWithTitle: "Move to the next photo after marking", target: nil, action: nil)
         autoAdvance.bind(.value, to: NSUserDefaultsController.shared, withKeyPath: "values.\(GridPreferences.autoAdvanceKey)")
@@ -82,9 +90,7 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         }
         thumbnails.bind(.selectedTag, to: NSUserDefaultsController.shared, withKeyPath: "values.\(GridPreferences.thumbnailSizeKey)")
 
-        let location = NSPopUpButton(frame: .zero, pullsDown: false)
         location.addItems(withTitles: ["In the Photo Folder", "In Rollpick's Library"])
-        location.selectItem(at: SessionReportStore(defaults: .standard).location == .photoFolder ? 0 : 1)
         location.target = self
         location.action = #selector(changeSessionLocation(_:))
 

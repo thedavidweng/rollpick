@@ -75,10 +75,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         updateChrome()
         NotificationCenter.default.addObserver(forName: .sessionLocationDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                // Move the open folder's session to the new location right away instead of at the next mark.
-                self?.reportSaveTask?.cancel()
-                self?.reportSaveTask = nil
-                self?.persistReportNow()
+                self?.moveSessionToConfiguredLocation()
             }
         }
     }
@@ -888,6 +885,30 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         } catch {
             showSaveFailure(sessionStore)
             return false
+        }
+    }
+
+    /// Moves the open folder's session right away instead of at the next mark. A saved session the app did not
+    /// install (scored with another rubric) is moved as it is.
+    private func moveSessionToConfiguredLocation() {
+        reportSaveTask?.cancel()
+        reportSaveTask = nil
+        guard let rootURL = store.rootURL else {
+            return
+        }
+        if store.makePersistedSession() != nil {
+            persistReportNow()
+            return
+        }
+        let sessionStore = self.sessionStore
+        do {
+            try reportQueue.sync {
+                if let saved = try sessionStore.load(folder: rootURL) {
+                    try sessionStore.save(saved, folder: rootURL)
+                }
+            }
+        } catch {
+            showSaveFailure(sessionStore)
         }
     }
 

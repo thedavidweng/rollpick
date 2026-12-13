@@ -4,6 +4,19 @@ import RollpickCore
 
 @testable import RollpickCLIKit
 
+/// Keeps every test off the developer's real session-location setting and library; child tests inherit the task-local store.
+struct IsolatedSessionStore: SuiteTrait, TestScoping {
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        let library = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rollpick-cli-library-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: library) }
+        try await CLISession.$store.withValue(SessionReportStore(location: .photoFolder, libraryURL: library)) {
+            try await function()
+        }
+    }
+}
+
+@Suite(IsolatedSessionStore())
 struct TriageCommandLogicTests {
     @Test func listRowsFilterManualAndSort() throws {
         let evaluations = [

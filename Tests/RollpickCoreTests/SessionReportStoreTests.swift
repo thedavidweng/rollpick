@@ -32,6 +32,24 @@ struct SessionReportStoreTests {
         #expect(inFolder.cacheURL == library.appendingPathComponent("answers.sqlite"))
     }
 
+    @Test func theNewerCopyWinsWhenBothLocationsHaveOne() throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rollpick-store-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let folder = sandbox.appendingPathComponent("Shoot", isDirectory: true)
+        let store = SessionReportStore(location: .photoFolder, libraryURL: sandbox.appendingPathComponent("Library"))
+        let old = PersistedCullSession(model: "old", rubricVersion: "1", generatedAt: Date(timeIntervalSince1970: 0), evaluations: [])
+        let new = PersistedCullSession(model: "new", rubricVersion: "1", generatedAt: Date(timeIntervalSince1970: 0), evaluations: [])
+        let folderFile = store.sessionURL(for: folder)
+        let libraryFile = store.sessionURL(for: folder, location: .library)
+        try SessionReportStore.save(old, to: folderFile)
+        try SessionReportStore.save(new, to: libraryFile)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: folderFile.path)
+
+        #expect(store.existingSessionURL(for: folder) == libraryFile)
+        #expect(try store.load(folder: folder)?.model == "new")
+    }
+
     @Test func locationIsReadFromSettings() throws {
         let suiteName = "dev.rollpick.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

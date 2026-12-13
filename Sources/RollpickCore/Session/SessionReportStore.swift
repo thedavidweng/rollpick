@@ -48,17 +48,23 @@ public struct SessionReportStore: Sendable {
         case .photoFolder:
             return folder.appendingPathComponent(Self.fileName)
         case .library:
-            let path = folder.standardizedFileURL.resolvingSymlinksInPath().path
-            let digest = SHA256.hash(data: Data(path.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
-            return sessionsDirectory.appendingPathComponent("\(folder.lastPathComponent)-\(digest).json")
+            let resolved = folder.standardizedFileURL.resolvingSymlinksInPath()
+            let digest = SHA256.hash(data: Data(resolved.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+            return sessionsDirectory.appendingPathComponent("\(resolved.lastPathComponent)-\(digest).json")
         }
     }
 
-    /// The folder's saved session, looking in the configured location first and then the other one.
+    /// The folder's saved session in either location. If both hold one (a read-only folder kept its old copy,
+    /// or a session file was written by path), the newer one wins; on a tie, the configured location.
     public func existingSessionURL(for folder: URL) -> URL? {
-        let candidates = [location] + SessionLocation.allCases.filter { $0 != location }
-        return candidates.map { sessionURL(for: folder, location: $0) }
-            .first { FileManager.default.fileExists(atPath: $0.path) }
+        let candidates = ([location] + SessionLocation.allCases.filter { $0 != location }).compactMap { location -> (URL, Date)? in
+            let url = sessionURL(for: folder, location: location)
+            guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else {
+                return nil
+            }
+            return (url, modified)
+        }
+        return candidates.max { $0.1 < $1.1 }?.0
     }
 
     public func load(folder: URL) throws -> PersistedCullSession? {
@@ -73,7 +79,7 @@ public struct SessionReportStore: Sendable {
 
     public func removeCopiesOutsideConfiguredLocation(folder: URL) {
         for other in SessionLocation.allCases where other != location {
-            // A copy that can't be removed (a read-only folder) is harmless: the configured location is read first.
+            // A copy that can't be removed (a read-only folder) is harmless: the newer session is read first.
             try? FileManager.default.removeItem(at: sessionURL(for: folder, location: other))
         }
     }
