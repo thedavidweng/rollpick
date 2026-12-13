@@ -56,6 +56,8 @@ public struct CullEngine: Sendable {
     public let maxDecodeConcurrency: Int
     public let maxNetworkConcurrency: Int
     public let maximumPixelSize: Int
+    /// The preview size sent for scoring. It is part of every cache key, so the app and CLI must agree on it.
+    public static let defaultMaximumPixelSize = 1_536
     public let apiVersion: String
     public let enablesBurstChampionPass: Bool
 
@@ -73,7 +75,7 @@ public struct CullEngine: Sendable {
         evaluator: DecisionEvaluator = DecisionEvaluator(),
         maxDecodeConcurrency: Int = 4,
         maxNetworkConcurrency: Int = 16,
-        maximumPixelSize: Int = 1_600,
+        maximumPixelSize: Int = CullEngine.defaultMaximumPixelSize,
         apiVersion: String = "v1beta",
         enablesBurstChampionPass: Bool = true
     ) {

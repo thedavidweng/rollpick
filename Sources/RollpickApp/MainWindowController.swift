@@ -26,7 +26,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private lazy var statusBarHeight = statusBar.heightAnchor.constraint(equalToConstant: 30)
     private let reportQueue = DispatchQueue(label: "rollpick.report-save", qos: .utility)
     private var scanToolbarItem: NSToolbarItem?
-    /// Hidden while idle so it leaves no empty space beside the other toolbar items.
     private var answerCache: SQLiteAnswerCache?
     private var answerCacheURL: URL?
     private var folderLoadTask: Task<Void, Never>?
@@ -384,8 +383,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                         modelOverride: configuration.modelOverride
                     ),
                     answerCache: cache,
-                    featurePrintExtractor: VisionFeaturePrintExtractor(),
-                    maximumPixelSize: 1_600
+                    featurePrintExtractor: VisionFeaturePrintExtractor()
                 )
                 let report = try await engine.scanAndCull(
                     assets: assets,
