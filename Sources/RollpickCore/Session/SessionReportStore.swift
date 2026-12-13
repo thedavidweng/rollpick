@@ -84,6 +84,39 @@ public struct SessionReportStore: Sendable {
         }
     }
 
+    /// Brings over what Rollpick 0.1 kept in a folder's hidden `.rollpick/`: its answers join the answer cache, so
+    /// nothing is asked of the model again, and its session moves to the configured location unless one is there.
+    /// Each step is best-effort, so an unreadable legacy file or read-only media never blocks opening the folder;
+    /// `.rollpick/` is removed only once both steps succeeded, so nothing is lost.
+    public func migrateLegacyResults(in folder: URL, cacheURL: URL? = nil) {
+        let legacy = folder.appendingPathComponent(".rollpick", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: legacy.path) else {
+            return
+        }
+        var migrated = true
+        let legacyCache = legacy.appendingPathComponent("cache.sqlite")
+        if FileManager.default.fileExists(atPath: legacyCache.path) {
+            let destination = cacheURL ?? self.cacheURL
+            do {
+                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try SQLiteAnswerCache.importAnswers(from: legacyCache.path, into: destination.path)
+            } catch {
+                migrated = false
+            }
+        }
+        let legacyReport = legacy.appendingPathComponent("report.json")
+        if FileManager.default.fileExists(atPath: legacyReport.path), existingSessionURL(for: folder) == nil {
+            do {
+                try Self.save(Self.load(url: legacyReport), to: sessionURL(for: folder))
+            } catch {
+                migrated = false
+            }
+        }
+        if migrated {
+            try? FileManager.default.removeItem(at: legacy)
+        }
+    }
+
     public static func load(url: URL) throws -> PersistedCullSession {
         try JSONDecoder().decode(PersistedCullSession.self, from: Data(contentsOf: url))
     }

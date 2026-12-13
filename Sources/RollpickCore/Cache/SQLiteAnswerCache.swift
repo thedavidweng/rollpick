@@ -140,6 +140,25 @@ public actor SQLiteAnswerCache: AnswerCache {
         try? Self.execute("DELETE FROM answers", database: database.pointer)
     }
 
+    /// Copies every answer from another cache file into `destinationPath`, keeping answers it already has.
+    public nonisolated static func importAnswers(from sourcePath: String, into destinationPath: String) throws {
+        _ = try SQLiteAnswerCache(path: destinationPath)
+        var opened: OpaquePointer?
+        guard sqlite3_open(destinationPath, &opened) == SQLITE_OK, let database = opened else {
+            let message = opened.map { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open failed"
+            sqlite3_close(opened)
+            throw SQLiteAnswerCacheError.openFailed(message: message)
+        }
+        defer { sqlite3_close(database) }
+        try execute("PRAGMA busy_timeout=5000", database: database)
+        try execute("ATTACH DATABASE '\(sourcePath.replacingOccurrences(of: "'", with: "''"))' AS source", database: database)
+        try execute(
+            "INSERT OR IGNORE INTO answers SELECT cache_key, answer_json, model, api_version, created_at FROM source.answers",
+            database: database
+        )
+        try execute("DETACH DATABASE source", database: database)
+    }
+
     private nonisolated static func execute(_ sql: String, database: OpaquePointer) throws {
         var errorPointer: UnsafeMutablePointer<CChar>?
         let result = sql.withCString { sqlPointer in

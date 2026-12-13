@@ -157,6 +157,7 @@ enum TriageSessionSupport {
             return inputURL
         }
         let store = CLISession.store
+        store.migrateLegacyResults(in: inputURL)
         return store.existingSessionURL(for: inputURL) ?? store.sessionURL(for: inputURL)
     }
 
