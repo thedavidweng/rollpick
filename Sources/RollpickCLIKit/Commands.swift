@@ -268,6 +268,7 @@ enum CLICommands {
         let assets = try DirectoryScanner().scan(rootURL: rootURL)
 
         let sessionStore = CLISession.store
+        try sessionStore.migrateLegacyResults(in: rootURL)
         let cacheURL = command.cache.map { CLIPath.url($0) } ?? sessionStore.cacheURL
         let reportURL = command.report.map { CLIPath.url($0) } ?? sessionStore.sessionURL(for: rootURL)
         try FileManager.default.createDirectory(
@@ -557,7 +558,7 @@ enum CLICommands {
     }
 
     static func apply(_ command: ApplyCommand) async throws {
-        let reportURL = TriageSessionSupport.reportURL(for: command.reportPath)
+        let reportURL = try TriageSessionSupport.reportURL(for: command.reportPath)
         let report = try loadReport(at: reportURL)
         let assetRootURL = try command.assetRoot.map(validatedDirectoryURL)
             ?? TriageSessionSupport.photoFolder(for: command.reportPath)

@@ -50,6 +50,35 @@ struct SessionReportStoreTests {
         #expect(try store.load(folder: folder)?.model == "new")
     }
 
+    @Test func legacyResultsMoveIntoTheSharedCacheAndSessionLocation() async throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rollpick-store-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let folder = sandbox.appendingPathComponent("Shoot", isDirectory: true)
+        let legacy = folder.appendingPathComponent(".rollpick", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let answer = DecisionAnswer.noul(noul: 0.1, confidence: 0.9)
+        do {
+            let legacyCache = try SQLiteAnswerCache(path: legacy.appendingPathComponent("cache.sqlite").path)
+            try await legacyCache.storeAnswer(answer, forKey: "legacy-key")
+        }
+        let session = PersistedCullSession(model: "old", rubricVersion: "1", generatedAt: Date(timeIntervalSince1970: 0), evaluations: [])
+        try SessionReportStore.save(session, to: legacy.appendingPathComponent("report.json"))
+
+        let store = SessionReportStore(location: .library, libraryURL: sandbox.appendingPathComponent("Library"))
+        try FileManager.default.createDirectory(at: store.libraryURL, withIntermediateDirectories: true)
+        let shared = try SQLiteAnswerCache(path: store.cacheURL.path)
+        try await shared.storeAnswer(.noul(noul: 0.5, confidence: 0.5), forKey: "shared-key")
+
+        try store.migrateLegacyResults(in: folder)
+
+        #expect(!FileManager.default.fileExists(atPath: legacy.path))
+        #expect(try store.load(folder: folder)?.model == "old")
+        #expect(store.existingSessionURL(for: folder) == store.sessionURL(for: folder))
+        #expect(try await shared.cachedAnswer(forKey: "legacy-key") == answer)
+        #expect(await shared.stats().entryCount == 2)
+    }
+
     @Test func locationIsReadFromSettings() throws {
         let suiteName = "dev.rollpick.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
