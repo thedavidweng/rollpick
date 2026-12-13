@@ -302,12 +302,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         isResolvingProvider = true
         let settings = providerSettings
         let rubricModel = store.rubric.model
+        let rootURL = store.rootURL
         Task { @MainActor [weak self] in
             let result = await Task.detached {
                 Result { try DecisionsProviderResolver.resolve(provider: settings.provider, settings: settings, rubricModel: rubricModel) }
             }.value
-            self?.isResolvingProvider = false
-            self?.startAICull(with: result)
+            guard let self else { return }
+            self.isResolvingProvider = false
+            // The folder or rubric may have changed while a Keychain prompt was up.
+            guard self.store.rootURL == rootURL, self.store.rubric.model == rubricModel else { return }
+            self.startAICull(with: result)
         }
     }
 
