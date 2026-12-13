@@ -108,8 +108,10 @@ struct TriageSessionTests {
         )
         var session = TriageSession(report: report, rubric: rubric)
         #expect(session.thresholdsFittedToMarks() == nil)
+        #expect(!session.canFitThresholdsToMarks)
 
         try session.setVerdicts(["reject-me": .reject, "review-me": .review, "pick-a": .pick, "pick-b": .pick])
+        #expect(session.canFitThresholdsToMarks)
         let fitted = session.fitThresholdsToMarks()
         let fit = try #require(fitted)
 

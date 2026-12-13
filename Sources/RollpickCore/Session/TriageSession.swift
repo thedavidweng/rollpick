@@ -205,9 +205,8 @@ public struct TriageSession: Equatable, Sendable {
         guard let sourceReport else {
             return nil
         }
-        let scoredStems = Set(sourceReport.evaluations.map(\.stem))
-        let marks = overridesByStem.compactMapValues(\.verdict).filter { scoredStems.contains($0.key) }
-        guard marks.values.contains(.pick), marks.values.contains(where: { $0 != .pick }) else {
+        let marks = scoredMarks(in: sourceReport)
+        guard Self.canFit(marks) else {
             return nil
         }
         // Burst champions stay in so their siblings are still capped at Review.
@@ -247,6 +246,20 @@ public struct TriageSession: Equatable, Sendable {
             }
         }
         return ThresholdFit(thresholds: best.policy, markCount: marks.count, agreeingMarks: best.agreeing, agreeingMarksBefore: before)
+    }
+
+    /// Whether `thresholdsFittedToMarks()` has enough marks on scored photos to work with.
+    public var canFitThresholdsToMarks: Bool {
+        sourceReport.map { Self.canFit(scoredMarks(in: $0)) } ?? false
+    }
+
+    private func scoredMarks(in report: CullReport) -> [String: CullVerdict] {
+        let scoredStems = Set(report.evaluations.map(\.stem))
+        return overridesByStem.compactMapValues(\.verdict).filter { scoredStems.contains($0.key) }
+    }
+
+    private static func canFit(_ marks: [String: CullVerdict]) -> Bool {
+        marks.values.contains(.pick) && marks.values.contains { $0 != .pick }
     }
 
     public mutating func fitThresholdsToMarks() -> ThresholdFit? {

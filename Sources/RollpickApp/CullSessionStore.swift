@@ -249,8 +249,7 @@ final class CullSessionStore {
     }
 
     var canFitThresholdsToMarks: Bool {
-        let marks = session.overridesByStem.values.compactMap(\.verdict)
-        return hasAIReport && marks.contains(.pick) && marks.contains { $0 != .pick }
+        session.canFitThresholdsToMarks
     }
 
     func fitThresholdsToMarks() -> ThresholdFit? {
