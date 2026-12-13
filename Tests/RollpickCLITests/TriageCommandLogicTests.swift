@@ -340,14 +340,16 @@ struct TriageCommandLogicTests {
         burstGroupID: String? = nil,
         isBurstChampion: Bool = false
     ) -> PhotoEvaluation {
-        PhotoEvaluation(
+        // Every answer of the default rubric, so re-evaluation treats the photo as fully scored.
+        let rubric = try! RubricResolver.load(path: nil)
+        return PhotoEvaluation(
             assetID: stem,
             stem: stem,
             verdict: verdict,
             starRating: starRating,
             colorLabel: verdict == .reject ? .red : (verdict == .pick ? .green : .yellow),
-            gateResults: [:],
-            scoreResults: [:],
+            gateResults: Dictionary(uniqueKeysWithValues: rubric.hardGates.map { ($0.id, 0.0) }),
+            scoreResults: Dictionary(uniqueKeysWithValues: rubric.aestheticScores.map { ($0.id, weightedScore) }),
             weightedScore: weightedScore,
             minConfidence: 0.55,
             rejectReasons: verdict == .reject ? ["low_score"] : [],

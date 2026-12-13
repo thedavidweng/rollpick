@@ -74,7 +74,12 @@ public struct TriageSession: Equatable, Sendable {
             uniquingKeysWith: { first, _ in first }
         )
         self.overridesByStem = manualOverrides.filter { baseEvaluationsByStem[$0.key] != nil && !$0.value.isEmpty }
-        rebuildEffectiveEvaluations()
+        if let thresholds {
+            // The report may have been classified before the thresholds last changed.
+            applyThresholds(thresholds)
+        } else {
+            rebuildEffectiveEvaluations()
+        }
     }
 
     public init(
@@ -200,7 +205,8 @@ public struct TriageSession: Equatable, Sendable {
         guard let sourceReport else {
             return nil
         }
-        let marks = overridesByStem.compactMapValues(\.verdict).filter { baseEvaluationsByStem[$0.key] != nil }
+        let scoredStems = Set(sourceReport.evaluations.map(\.stem))
+        let marks = overridesByStem.compactMapValues(\.verdict).filter { scoredStems.contains($0.key) }
         guard marks.values.contains(.pick), marks.values.contains(where: { $0 != .pick }) else {
             return nil
         }
@@ -281,10 +287,8 @@ public struct TriageSession: Equatable, Sendable {
         }
         let reevaluated = DecisionEvaluator().reevaluate(report: sourceReport, rubric: rubric, thresholds: policy)
         let evaluations = Self.uniqueEvaluations(reevaluated.evaluations)
-        baseEvaluationsByStem = Dictionary(
-            evaluations.map { ($0.stem, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        // Photos marked by hand that the report doesn't cover keep their placeholder bases.
+        baseEvaluationsByStem.merge(evaluations.map { ($0.stem, $0) }) { _, reevaluated in reevaluated }
         rebuildEffectiveEvaluations()
     }
 

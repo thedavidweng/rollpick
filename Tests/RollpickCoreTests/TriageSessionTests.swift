@@ -120,6 +120,84 @@ struct TriageSessionTests {
         #expect(session.baseEvaluationsByStem["unmarked"]?.verdict == .review)
     }
 
+    @Test func aReportFinishedAfterAThresholdChangeIsClassifiedWithTheNewThresholds() {
+        let rubric = makeRubric(pickMinScore: 0.7)
+        let lowered = ThresholdPolicy(
+            hardRejectThreshold: rubric.thresholds.hardRejectThreshold,
+            minConfidence: rubric.thresholds.minConfidence,
+            pickMinScore: 0.5,
+            reviewMinScore: rubric.thresholds.reviewMinScore,
+            starCutoffs: rubric.thresholds.starCutoffs
+        )
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: [makeEvaluation(stem: "frame-a", verdict: .review, starRating: 3, weightedScore: 0.6)]
+        )
+
+        let session = TriageSession(report: report, rubric: rubric, thresholds: lowered)
+
+        #expect(session.evaluationsByStem["frame-a"]?.verdict == .pick)
+    }
+
+    @Test func changingThresholdsKeepsPhotosMarkedByHandThatAICullDidNotScore() throws {
+        let rubric = makeRubric()
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: [makeEvaluation(stem: "scored", verdict: .review, starRating: 3, weightedScore: 0.6)]
+        )
+        var session = TriageSession(report: report, rubric: rubric, stemOrder: ["scored", "added-later"])
+        try session.setVerdict(.pick, for: "added-later")
+
+        session.updateThresholds(hardReject: 0.8, pick: 0.5, review: 0.4)
+
+        #expect(session.evaluationsByStem["added-later"]?.verdict == .pick)
+        #expect(session.overridesByStem["added-later"]?.verdict == .pick)
+    }
+
+    @Test func aPhotoMissingAnAnswerStaysInReviewWhateverTheThresholds() {
+        let base = makeRubric()
+        let rubric = RubricConfig(
+            version: base.version,
+            model: base.model,
+            resolution: base.resolution,
+            hardGates: [],
+            aestheticScores: [
+                ScoreQuestionSpec(id: "composition", instructions: "rate it", weight: 1, levels: [
+                    ScoreLevelSpec(score: 0, description: "poor"),
+                    ScoreLevelSpec(score: 1, description: "good"),
+                ]),
+                ScoreQuestionSpec(id: "impact", instructions: "rate it", weight: 1, levels: [
+                    ScoreLevelSpec(score: 0, description: "poor"),
+                    ScoreLevelSpec(score: 1, description: "good"),
+                ]),
+            ],
+            burstComparison: base.burstComparison,
+            thresholds: base.thresholds
+        )
+        let partial = PhotoEvaluation(
+            assetID: "partial",
+            stem: "partial",
+            verdict: .review,
+            starRating: 3,
+            colorLabel: .yellow,
+            gateResults: [:],
+            scoreResults: ["composition": 0.9],
+            weightedScore: 0.9,
+            minConfidence: 0.55,
+            isBurstChampion: false,
+            evaluatedAt: fixedDate()
+        )
+        let report = CullReport(model: "test-model", rubricVersion: rubric.version, generatedAt: fixedDate(), evaluations: [partial])
+
+        let reevaluated = DecisionEvaluator().reevaluate(report: report, rubric: rubric, thresholds: rubric.thresholds)
+
+        #expect(reevaluated.evaluations.first?.verdict == .review)
+    }
+
     @Test func editsKeepTheFingerprintOfTheRubricThatScoredTheSession() throws {
         let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)
         let persisted = PersistedCullSession(
