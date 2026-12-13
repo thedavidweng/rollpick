@@ -12,7 +12,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private enum ToolbarItemID {
         static let filter = NSToolbarItem.Identifier("rollpick.filter")
         static let scan = NSToolbarItem.Identifier("rollpick.scan")
-        static let progress = NSToolbarItem.Identifier("rollpick.progress")
         static let apply = NSToolbarItem.Identifier("rollpick.apply")
         static let inspector = NSToolbarItem.Identifier("rollpick.inspector")
     }
@@ -23,13 +22,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private let inspectorController: InspectorViewController
     private let splitViewController = NSSplitViewController()
     private let filterControl = NSSegmentedControl()
-    private let scanProgressIndicator = NSProgressIndicator()
     private let statusBar = StatusBarView()
     private lazy var statusBarHeight = statusBar.heightAnchor.constraint(equalToConstant: 30)
     private let reportQueue = DispatchQueue(label: "rollpick.report-save", qos: .utility)
     private var scanToolbarItem: NSToolbarItem?
     /// Hidden while idle so it leaves no empty space beside the other toolbar items.
-    private var progressToolbarItem: NSToolbarItem?
     private var answerCache: SQLiteAnswerCache?
     private var answerCacheURL: URL?
     private var folderLoadTask: Task<Void, Never>?
@@ -42,6 +39,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private var cullGeneration = 0
     private var isLoadingFolder = false
     private var isRunningCull = false
+    private var isResolvingProvider = false
     private var launchRubricNotice: String?
     private var lastScanProgress: CullEngine.Progress?
     private var inspectorWasToggledByUser = false
@@ -134,11 +132,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         filterControl.action = #selector(filterControlChanged(_:))
         filterControl.setAccessibilityLabel("Filter photos")
 
-        scanProgressIndicator.style = .bar
-        scanProgressIndicator.controlSize = .small
-        scanProgressIndicator.isIndeterminate = true
-        scanProgressIndicator.widthAnchor.constraint(equalToConstant: 110).isActive = true
-
         let toolbar = NSToolbar(identifier: NSToolbar.Identifier("rollpick.main"))
         toolbar.delegate = self
         toolbar.centeredItemIdentifiers = [ToolbarItemID.filter]
@@ -219,7 +212,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         answerCache = nil
         answerCacheURL = nil
         inspectorController.setAnswerCache(nil)
-        showProgress(indeterminate: true)
+        // Clear the previous folder at once so its photos, counts and inspector don't linger while this one loads.
+        store.loadFolder(rootURL: rootURL, assets: [])
+        window?.title = rootURL.lastPathComponent
+        statusBar.clearNotice()
         gridController.setLoading(folderName: rootURL.lastPathComponent)
         updateChrome()
 
@@ -300,16 +296,26 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     // MARK: - AI Cull
 
     func runAICull() {
-        guard !store.assets.isEmpty else {
+        guard !store.assets.isEmpty, !isResolvingProvider else {
             return
         }
+        // Reading the key can wait on a Keychain prompt, so keep it off the main thread.
+        isResolvingProvider = true
+        let settings = providerSettings
+        let rubricModel = store.rubric.model
+        Task { @MainActor [weak self] in
+            let result = await Task.detached {
+                Result { try DecisionsProviderResolver.resolve(provider: settings.provider, settings: settings, rubricModel: rubricModel) }
+            }.value
+            self?.isResolvingProvider = false
+            self?.startAICull(with: result)
+        }
+    }
+
+    private func startAICull(with result: Result<DecisionsProviderConfiguration, any Error>) {
         let configuration: DecisionsProviderConfiguration
         do {
-            configuration = try DecisionsProviderResolver.resolve(
-                provider: providerSettings.provider,
-                settings: providerSettings,
-                rubricModel: store.rubric.model
-            )
+            configuration = try result.get()
         } catch let error as DecisionsProviderError {
             switch error {
             case .invalidEndpoint:
@@ -352,8 +358,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         isRunningCull = true
         lastScanProgress = nil
         showProgress(indeterminate: false)
-        scanProgressIndicator.doubleValue = 0
-        scanProgressIndicator.maxValue = Double(max(1, store.assets.count))
+        statusBar.progressIndicator.doubleValue = 0
+        statusBar.progressIndicator.maxValue = Double(max(1, store.assets.count))
         updateChrome()
 
         let assets = store.assets
@@ -400,7 +406,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                 }
                 self.store.installAIReport(report)
                 if self.persistReportNow() {
-                    self.statusBar.showNotice("AI Cull finished · \(report.pickCount) picks, \(report.reviewCount) to review, \(report.rejectCount) rejects")
+                    self.statusBar.showNotice("AI Cull finished · \(self.store.count(for: .picks)) picks, \(self.store.count(for: .review)) to review, \(self.store.count(for: .rejects)) rejects")
                 }
             } catch {
                 guard !(error is CancellationError), generation == self.cullGeneration else {
@@ -680,7 +686,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private func updateFilterControl() {
         for (index, filter) in CullSessionStore.Filter.allCases.enumerated() {
             let count = store.count(for: filter)
-            filterControl.setLabel(store.rootURL == nil || (filter != .all && count == 0) ? filter.title : "\(filter.title) \(count)", forSegment: index)
+            let showsCount = store.rootURL != nil && !isLoadingFolder && (filter == .all || count > 0)
+            filterControl.setLabel(showsCount ? "\(filter.title) \(count)" : filter.title, forSegment: index)
             filterControl.setWidth(0, forSegment: index)
         }
         filterControl.selectedSegment = store.filter.rawValue
@@ -790,17 +797,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return
         }
         lastScanProgress = progress
-        scanProgressIndicator.isIndeterminate = progress.completed >= progress.total
-        scanProgressIndicator.maxValue = Double(max(1, progress.total))
-        scanProgressIndicator.doubleValue = Double(progress.completed)
+        statusBar.progressIndicator.isIndeterminate = progress.completed >= progress.total
+        statusBar.progressIndicator.maxValue = Double(max(1, progress.total))
+        statusBar.progressIndicator.doubleValue = Double(progress.completed)
         updateWindowSubtitle()
         updateStatusBar()
     }
 
     private func showProgress(indeterminate: Bool) {
-        progressToolbarItem?.isHidden = false
-        scanProgressIndicator.isIndeterminate = indeterminate
-        scanProgressIndicator.startAnimation(nil)
+        statusBar.progressIndicator.isHidden = false
+        statusBar.progressIndicator.isIndeterminate = indeterminate
+        statusBar.progressIndicator.startAnimation(nil)
     }
 
     private func finishFolderLoad(generation: Int) {
@@ -827,8 +834,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         guard !isLoadingFolder && !isRunningCull else {
             return
         }
-        scanProgressIndicator.stopAnimation(nil)
-        progressToolbarItem?.isHidden = true
+        statusBar.progressIndicator.stopAnimation(nil)
+        statusBar.progressIndicator.isHidden = true
     }
 
     // MARK: - Persistence
@@ -983,7 +990,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         [
             ToolbarItemID.filter,
             .flexibleSpace,
-            ToolbarItemID.progress,
             ToolbarItemID.apply,
             ToolbarItemID.scan,
             .inspectorTrackingSeparator,
@@ -1026,11 +1032,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.toolTip = "Show or hide the inspector (⌥⌘I)"
             item.target = self
             item.action = #selector(toggleInspectorPaneAction(_:))
-        case ToolbarItemID.progress:
-            item.label = "Progress"
-            item.view = scanProgressIndicator
-            item.isHidden = !(isLoadingFolder || isRunningCull)
-            progressToolbarItem = item
         case ToolbarItemID.apply:
             item.label = "Apply"
             item.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Apply Outputs")
