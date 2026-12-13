@@ -183,7 +183,8 @@ final class CullSessionStore {
             rubric: rubric,
             thresholds: session.thresholds,
             stemOrder: assets.map(\.captureStem),
-            assetBurstGroupIDs: burstGroupIDsByStem()
+            assetBurstGroupIDs: burstGroupIDsByStem(),
+            manualOverrides: session.overridesByStem
         )
         notify()
     }

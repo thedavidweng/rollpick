@@ -296,6 +296,9 @@ enum CLICommands {
             maximumPixelSize: maximumPixelSize,
             enablesBurstChampionPass: burstEnabled
         )
+        let manualOverrides = try manualOverridesToKeep(
+            at: command.report == nil ? sessionStore.existingSessionURL(for: rootURL) : reportURL
+        )
         let progressReporter = ScanProgressReporter(
             isEnabled: !command.json && !command.progressJson && isatty(STDERR_FILENO) != 0,
             emitsJSON: command.progressJson,
@@ -316,7 +319,17 @@ enum CLICommands {
         }
         progressReporter.finish(finalJSON: true)
         let burstCount = Set(report.evaluations.compactMap(\.burstGroupID)).count
-        try CLIFormat.writeJSON(report, to: reportURL)
+        let session = TriageSession(
+            report: report,
+            rubric: rubric,
+            stemOrder: assets.map(\.captureStem),
+            manualOverrides: manualOverrides
+        )
+        if let persisted = session.makePersistedSession() {
+            try SessionReportStore.save(persisted, to: reportURL)
+        } else {
+            try CLIFormat.writeJSON(report, to: reportURL)
+        }
         if command.report == nil {
             sessionStore.removeCopiesOutsideConfiguredLocation(folder: rootURL)
         }
@@ -331,7 +344,12 @@ enum CLICommands {
         let totalOutputTokens = progress?.totalOutputTokens
             ?? report.evaluations.reduce(0) { $0 + ($1.tokenUsage?.totalOutputTokens ?? 0) }
         let totalCost = progress?.totalCost
-        let verdicts = verdictCounts(for: report)
+        let verdicts = verdictCounts(for: CullReport(
+            model: report.model,
+            rubricVersion: report.rubricVersion,
+            generatedAt: report.generatedAt,
+            evaluations: session.orderedEvaluations
+        ))
 
         if command.json {
             try CLIFormat.printJSON(
@@ -779,6 +797,21 @@ enum CLICommands {
             throw CLIError.runtime("directory does not exist or is not a directory: \(url.path)")
         }
         return url
+    }
+
+    /// Manual marks in the session a scan is about to replace. An unreadable session stops the scan rather than
+    /// silently discarding the marks in it.
+    private static func manualOverridesToKeep(at url: URL?) throws -> [String: ManualTriageOverride] {
+        guard let url, FileManager.default.fileExists(atPath: url.path) else {
+            return [:]
+        }
+        do {
+            return try SessionReportStore.load(url: url).manualOverrides ?? [:]
+        } catch {
+            throw CLIError.runtime(
+                "could not read the existing session at \(url.path) to keep its manual marks: \(error.localizedDescription); move it aside to start fresh"
+            )
+        }
     }
 
     static func loadReport(at url: URL) throws -> CullReport {

@@ -75,6 +75,28 @@ struct TriageSessionTests {
         #expect(persisted.thresholds == rubric.thresholds)
     }
 
+    @Test func aFreshReportKeepsManualMarksForPhotosItCovers() throws {
+        let rubric = makeRubric()
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: [makeEvaluation(stem: "frame-a", verdict: .pick, starRating: 5, weightedScore: 0.9)]
+        )
+        let session = TriageSession(
+            report: report,
+            rubric: rubric,
+            manualOverrides: [
+                "frame-a": ManualTriageOverride(verdict: .reject),
+                "gone": ManualTriageOverride(verdict: .pick),
+            ]
+        )
+
+        #expect(session.evaluationsByStem["frame-a"]?.verdict == .reject)
+        #expect(session.baseEvaluationsByStem["frame-a"]?.verdict == .pick)
+        #expect(session.overridesByStem.keys.sorted() == ["frame-a"])
+    }
+
     @Test func editsKeepTheFingerprintOfTheRubricThatScoredTheSession() throws {
         let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)
         let persisted = PersistedCullSession(
