@@ -8,7 +8,7 @@ enum EmbeddedRubric {
 
     private static let json = #"""
 {
-  "version": "1.0",
+  "version": "1.1",
   "model": "gemini-decision-1",
   "resolution": "high",
   "hardGates": [
@@ -17,7 +17,7 @@ enum EmbeddedRubric {
       "instructions": "Does the primary human subject have closed eyes, or are the eyes obscured in a way that appears unintended and materially weakens the photograph?",
       "criteria": {
         "true_description": "The primary subject's eyes are fully closed, nearly closed, hidden by hair or motion, or turned away enough that the frame feels like a missed portrait moment. Blinking during a pose counts as true.",
-        "false_description": "The primary subject's eyes are visible and appropriately open, the subject is not human, eyes are not relevant to the image, or any occlusion is clearly intentional and aesthetically successful."
+        "false_description": "The primary subject's eyes are visible and appropriately open, including eyes narrowed by a genuine smile or laugh; faces are too small or distant for eyes to matter; the subject is not human; eyes are not relevant to the image; or any occlusion is clearly intentional and aesthetically successful."
       },
       "threshold": 0.82,
       "qualityWeight": 0.22

@@ -28,7 +28,7 @@ struct ContractTests {
     @Test func defaultPhotographyRubricDecodes() throws {
         let rubric = try loadDefaultRubric()
 
-        #expect(rubric.version == "1.0")
+        #expect(rubric.version == "1.1")
         #expect(rubric.model == "gemini-decision-1")
         #expect(rubric.resolution == .high)
         #expect(rubric.hardGates.count == 5)
