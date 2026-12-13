@@ -256,6 +256,9 @@ final class CullSessionStore {
         guard let fit = session.thresholdsFittedToMarks() else {
             return nil
         }
+        guard fit.thresholds != thresholds else {
+            return fit
+        }
         registerUndo("Fit Thresholds to Marks")
         session.updateThresholds(
             hardReject: fit.thresholds.hardRejectThreshold,

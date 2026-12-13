@@ -581,17 +581,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     private func fitThresholdsToMarks() {
+        let previous = store.thresholds
         guard let fit = store.fitThresholdsToMarks() else {
             return
         }
         let agreement = "\(fit.agreeingMarks) of your \(fit.markCount) marks"
-        guard fit.agreeingMarks > fit.agreeingMarksBefore else {
+        guard fit.thresholds != previous else {
             statusBar.showNotice("The current thresholds already fit your marks best · AI agrees with \(agreement)")
             return
         }
         let pick = String(format: "%.2f", fit.thresholds.pickMinScore)
         let review = String(format: "%.2f", fit.thresholds.reviewMinScore)
-        statusBar.showNotice("Pick \(pick) · Review \(review) · AI now agrees with \(agreement), up from \(fit.agreeingMarksBefore)")
+        statusBar.showNotice("Pick \(pick) · Review \(review) · AI now agrees with \(agreement), was \(fit.agreeingMarksBefore)")
     }
 
     @objc func keepBestOfBurstAction(_ sender: Any?) {
