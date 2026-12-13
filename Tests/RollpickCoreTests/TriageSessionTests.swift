@@ -97,6 +97,29 @@ struct TriageSessionTests {
         #expect(session.overridesByStem.keys.sorted() == ["frame-a"])
     }
 
+    @Test func thresholdsFitTheMarksAndStayCloseToTheCurrentOnes() throws {
+        let rubric = makeRubric()
+        let scores = ["reject-me": 0.50, "unmarked": 0.52, "review-me": 0.55, "pick-a": 0.58, "pick-b": 0.60]
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: scores.map { makeEvaluation(stem: $0.key, verdict: .review, starRating: 2, weightedScore: $0.value) }
+        )
+        var session = TriageSession(report: report, rubric: rubric)
+        #expect(session.thresholdsFittedToMarks() == nil)
+
+        try session.setVerdicts(["reject-me": .reject, "review-me": .review, "pick-a": .pick, "pick-b": .pick])
+        let fitted = session.fitThresholdsToMarks()
+        let fit = try #require(fitted)
+
+        #expect(fit.thresholds.pickMinScore == 0.58)
+        #expect(fit.thresholds.reviewMinScore == 0.51)
+        #expect(fit.agreeingMarksBefore == 1)
+        #expect(fit.agreeingMarks == 4)
+        #expect(session.baseEvaluationsByStem["unmarked"]?.verdict == .review)
+    }
+
     @Test func editsKeepTheFingerprintOfTheRubricThatScoredTheSession() throws {
         let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)
         let persisted = PersistedCullSession(

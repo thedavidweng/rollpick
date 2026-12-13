@@ -11,6 +11,16 @@ public enum TriageSessionError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
+public struct ThresholdFit: Codable, Equatable, Sendable {
+    public let thresholds: ThresholdPolicy
+    /// Photos with a manual Pick, Review or Reject mark.
+    public let markCount: Int
+    /// Marks the AI verdict matches under `thresholds`.
+    public let agreeingMarks: Int
+    /// Marks the AI verdict matched before fitting.
+    public let agreeingMarksBefore: Int
+}
+
 public struct TriageSession: Equatable, Sendable {
     public enum BurstKeepResult: Equatable, Sendable {
         case notInBurst
@@ -181,6 +191,64 @@ public struct TriageSession: Equatable, Sendable {
 
     public mutating func resetThresholds() {
         applyThresholds(rubric.thresholds)
+    }
+
+    /// Pick and review minimums under which the AI verdicts agree with the most Pick/Review/Reject marks, searched on a
+    /// 0.01 grid; ties keep the thresholds closest to the current ones. Nil until there is at least one Pick mark and
+    /// one Review or Reject mark.
+    public func thresholdsFittedToMarks() -> ThresholdFit? {
+        guard let sourceReport else {
+            return nil
+        }
+        let marks = overridesByStem.compactMapValues(\.verdict).filter { baseEvaluationsByStem[$0.key] != nil }
+        guard marks.values.contains(.pick), marks.values.contains(where: { $0 != .pick }) else {
+            return nil
+        }
+        // Burst champions stay in so their siblings are still capped at Review.
+        let evaluations = sourceReport.evaluations.filter { marks[$0.stem] != nil || $0.isBurstChampion }
+        let report = CullReport(
+            model: sourceReport.model,
+            rubricVersion: sourceReport.rubricVersion,
+            generatedAt: sourceReport.generatedAt,
+            evaluations: evaluations
+        )
+        let evaluator = DecisionEvaluator()
+        func agreement(_ policy: ThresholdPolicy) -> Int {
+            evaluator.reevaluate(report: report, rubric: rubric, thresholds: policy).evaluations
+                .filter { marks[$0.stem] == $0.verdict }.count
+        }
+        func policy(pick: Double, review: Double) -> ThresholdPolicy {
+            ThresholdPolicy(
+                hardRejectThreshold: thresholds.hardRejectThreshold,
+                minConfidence: thresholds.minConfidence,
+                pickMinScore: pick,
+                reviewMinScore: review,
+                starCutoffs: thresholds.starCutoffs
+            )
+        }
+        var best = (policy: thresholds, agreeing: agreement(thresholds), distance: 0.0)
+        let before = best.agreeing
+        for pickStep in 0...100 {
+            for reviewStep in 0...pickStep {
+                let pick = Double(pickStep) / 100
+                let review = Double(reviewStep) / 100
+                let candidate = policy(pick: pick, review: review)
+                let agreeing = agreement(candidate)
+                let distance = abs(pick - thresholds.pickMinScore) + abs(review - thresholds.reviewMinScore)
+                if agreeing > best.agreeing || (agreeing == best.agreeing && distance < best.distance) {
+                    best = (candidate, agreeing, distance)
+                }
+            }
+        }
+        return ThresholdFit(thresholds: best.policy, markCount: marks.count, agreeingMarks: best.agreeing, agreeingMarksBefore: before)
+    }
+
+    public mutating func fitThresholdsToMarks() -> ThresholdFit? {
+        guard let fit = thresholdsFittedToMarks() else {
+            return nil
+        }
+        applyThresholds(fit.thresholds)
+        return fit
     }
 
     public func makePersistedSession() -> PersistedCullSession? {
