@@ -87,7 +87,7 @@ struct SessionPathCommand: ParsableCommand {
     mutating func run() throws {
         let folderURL = try CLICommands.validatedDirectoryURL(folder)
         let store = CLISession.store
-        try store.migrateLegacyResults(in: folderURL)
+        store.migrateLegacyResults(in: folderURL)
         let existing = store.existingSessionURL(for: folderURL)
         let output = SessionPathOutput(
             folder: folderURL.path,

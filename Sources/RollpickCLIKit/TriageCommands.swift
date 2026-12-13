@@ -130,7 +130,7 @@ enum CLISession {
 
 enum TriageSessionSupport {
     static func load(reportInput: String, rubricPath: String?) throws -> LoadedTriageSession {
-        let reportURL = try reportURL(for: reportInput)
+        let reportURL = reportURL(for: reportInput)
         guard FileManager.default.fileExists(atPath: reportURL.path) else {
             throw CLIError.runtime("session report does not exist: \(reportURL.path)")
         }
@@ -151,13 +151,13 @@ enum TriageSessionSupport {
     }
 
     /// A photo folder resolves to its saved session, wherever the session-location setting keeps it.
-    static func reportURL(for input: String) throws -> URL {
+    static func reportURL(for input: String) -> URL {
         let inputURL = CLIPath.url(input)
         guard isDirectory(inputURL) else {
             return inputURL
         }
         let store = CLISession.store
-        try store.migrateLegacyResults(in: inputURL)
+        store.migrateLegacyResults(in: inputURL)
         return store.existingSessionURL(for: inputURL) ?? store.sessionURL(for: inputURL)
     }
 

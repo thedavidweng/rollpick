@@ -133,7 +133,7 @@ struct TriageCommandLogicTests {
             let folderCopy = rootURL.appendingPathComponent(SessionReportStore.fileName)
             let libraryFile = store.sessionURL(for: rootURL)
             #expect(!FileManager.default.fileExists(atPath: folderCopy.path))
-            #expect(try TriageSessionSupport.reportURL(for: rootURL.path).path == libraryFile.path)
+            #expect(TriageSessionSupport.reportURL(for: rootURL.path).path == libraryFile.path)
             #expect(try SessionReportStore.load(url: libraryFile).manualOverrides?["frame-a"]?.verdict == .pick)
 
             try SessionReportStore.save(SessionReportStore.load(url: libraryFile), to: folderCopy)
