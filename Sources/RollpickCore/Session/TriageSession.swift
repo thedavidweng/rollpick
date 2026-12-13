@@ -11,6 +11,16 @@ public enum TriageSessionError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
+public struct ThresholdFit: Codable, Equatable, Sendable {
+    public let thresholds: ThresholdPolicy
+    /// Photos with a manual Pick, Review or Reject mark.
+    public let markCount: Int
+    /// Marks the AI verdict matches under `thresholds`.
+    public let agreeingMarks: Int
+    /// Marks the AI verdict matched before fitting.
+    public let agreeingMarksBefore: Int
+}
+
 public struct TriageSession: Equatable, Sendable {
     public enum BurstKeepResult: Equatable, Sendable {
         case notInBurst
@@ -64,7 +74,12 @@ public struct TriageSession: Equatable, Sendable {
             uniquingKeysWith: { first, _ in first }
         )
         self.overridesByStem = manualOverrides.filter { baseEvaluationsByStem[$0.key] != nil && !$0.value.isEmpty }
-        rebuildEffectiveEvaluations()
+        if let thresholds {
+            // The report may have been classified before the thresholds last changed.
+            applyThresholds(thresholds)
+        } else {
+            rebuildEffectiveEvaluations()
+        }
     }
 
     public init(
@@ -183,6 +198,80 @@ public struct TriageSession: Equatable, Sendable {
         applyThresholds(rubric.thresholds)
     }
 
+    /// Pick and review minimums under which the AI verdicts agree with the most Pick/Review/Reject marks, searched on a
+    /// 0.01 grid; ties keep the thresholds closest to the current ones. Nil until there is at least one Pick mark and
+    /// one Review or Reject mark.
+    public func thresholdsFittedToMarks() -> ThresholdFit? {
+        guard let sourceReport else {
+            return nil
+        }
+        let marks = scoredMarks(in: sourceReport)
+        guard Self.canFit(marks) else {
+            return nil
+        }
+        // Burst champions stay in so their siblings are still capped at Review.
+        let evaluations = sourceReport.evaluations.filter { marks[$0.stem] != nil || $0.isBurstChampion }
+        let report = CullReport(
+            model: sourceReport.model,
+            rubricVersion: sourceReport.rubricVersion,
+            generatedAt: sourceReport.generatedAt,
+            evaluations: evaluations
+        )
+        let evaluator = DecisionEvaluator()
+        func agreement(_ policy: ThresholdPolicy) -> Int {
+            evaluator.reevaluate(report: report, rubric: rubric, thresholds: policy).evaluations
+                .filter { marks[$0.stem] == $0.verdict }.count
+        }
+        func policy(pick: Double, review: Double) -> ThresholdPolicy {
+            ThresholdPolicy(
+                hardRejectThreshold: thresholds.hardRejectThreshold,
+                minConfidence: thresholds.minConfidence,
+                pickMinScore: pick,
+                reviewMinScore: review,
+                starCutoffs: thresholds.starCutoffs
+            )
+        }
+        let before = agreement(thresholds)
+        // An inverted policy (Review above Pick) is never kept as the answer.
+        var best = (policy: thresholds, agreeing: thresholds.reviewMinScore <= thresholds.pickMinScore ? before : -1, distance: 0.0)
+        for pickStep in 0...100 {
+            for reviewStep in 0...pickStep {
+                let pick = Double(pickStep) / 100
+                let review = Double(reviewStep) / 100
+                let candidate = policy(pick: pick, review: review)
+                let agreeing = agreement(candidate)
+                let distance = abs(pick - thresholds.pickMinScore) + abs(review - thresholds.reviewMinScore)
+                if agreeing > best.agreeing || (agreeing == best.agreeing && distance < best.distance) {
+                    best = (candidate, agreeing, distance)
+                }
+            }
+        }
+        return ThresholdFit(thresholds: best.policy, markCount: marks.count, agreeingMarks: best.agreeing, agreeingMarksBefore: before)
+    }
+
+    /// Whether `thresholdsFittedToMarks()` has enough marks on scored photos to work with.
+    public var canFitThresholdsToMarks: Bool {
+        sourceReport.map { Self.canFit(scoredMarks(in: $0)) } ?? false
+    }
+
+    private func scoredMarks(in report: CullReport) -> [String: CullVerdict] {
+        // A restored session carries placeholders for photos marked by hand; they have no AI scores.
+        let scoredStems = Set(report.evaluations.lazy.filter { !$0.rejectReasons.contains("manual") }.map(\.stem))
+        return overridesByStem.compactMapValues(\.verdict).filter { scoredStems.contains($0.key) }
+    }
+
+    private static func canFit(_ marks: [String: CullVerdict]) -> Bool {
+        marks.values.contains(.pick) && marks.values.contains { $0 != .pick }
+    }
+
+    public mutating func fitThresholdsToMarks() -> ThresholdFit? {
+        guard let fit = thresholdsFittedToMarks() else {
+            return nil
+        }
+        applyThresholds(fit.thresholds)
+        return fit
+    }
+
     public func makePersistedSession() -> PersistedCullSession? {
         let effectiveEvaluations = orderedEvaluations
         guard !effectiveEvaluations.isEmpty else {
@@ -213,10 +302,8 @@ public struct TriageSession: Equatable, Sendable {
         }
         let reevaluated = DecisionEvaluator().reevaluate(report: sourceReport, rubric: rubric, thresholds: policy)
         let evaluations = Self.uniqueEvaluations(reevaluated.evaluations)
-        baseEvaluationsByStem = Dictionary(
-            evaluations.map { ($0.stem, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        // Photos marked by hand that the report doesn't cover keep their placeholder bases.
+        baseEvaluationsByStem.merge(evaluations.map { ($0.stem, $0) }) { _, reevaluated in reevaluated }
         rebuildEffectiveEvaluations()
     }
 

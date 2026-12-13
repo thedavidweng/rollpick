@@ -45,6 +45,7 @@ private struct ReportSummaryOutput: Codable {
     let topRejects: [EvaluationDigest]
     let outputPath: String?
     let manualOverrideCount: Int
+    let fit: ThresholdFit?
 }
 
 private struct SweepRow: Codable {
@@ -492,6 +493,13 @@ enum CLICommands {
                 minConfidence: command.minConfidence ?? session.thresholds.minConfidence
             )
         }
+        var fit: ThresholdFit?
+        if command.fitToMarks {
+            fit = session.fitThresholdsToMarks()
+            guard fit != nil else {
+                throw CLIError.usage("--fit-to-marks needs at least one photo marked Pick and one marked Review or Reject")
+            }
+        }
         let updatedSession: PersistedCullSession
         if let madeSession = session.makePersistedSession() {
             updatedSession = madeSession
@@ -557,13 +565,21 @@ enum CLICommands {
                     topPicks: topPicks,
                     topRejects: topRejects,
                     outputPath: outputURL?.path,
-                    manualOverrideCount: manualOverrideCount
+                    manualOverrideCount: manualOverrideCount,
+                    fit: fit
                 )
             )
         } else {
             print("Verdicts: picks \(verdicts.pick), review \(verdicts.review), rejects \(verdicts.reject)")
             print("Stars: \(starHistogram.map { "\($0.stars):\($0.count)" }.joined(separator: " "))")
             print("Manual overrides: \(manualOverrideCount)")
+            if let fit {
+                print(
+                    "Fitted to your marks: pick ≥ \(CLIFormat.decimal(fit.thresholds.pickMinScore, digits: 2)),"
+                        + " review ≥ \(CLIFormat.decimal(fit.thresholds.reviewMinScore, digits: 2))"
+                        + " · agrees with \(fit.agreeingMarks) of \(fit.markCount) marks (was \(fit.agreeingMarksBefore))"
+                )
+            }
             printDigestSection(title: "Top picks", digests: topPicks)
             printDigestSection(title: "Top rejects", digests: topRejects)
             if let outputURL {

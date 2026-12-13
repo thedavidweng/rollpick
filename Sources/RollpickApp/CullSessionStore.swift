@@ -234,6 +234,7 @@ final class CullSessionStore {
         }
         session.updateThresholds(hardReject: hardReject, pick: pick, review: review)
         notify()
+        onTriageStateChange?()
     }
 
     func registerThresholdUndoPoint() {
@@ -244,6 +245,29 @@ final class CullSessionStore {
         registerUndo("Reset Thresholds")
         session.resetThresholds()
         notify()
+        onTriageStateChange?()
+    }
+
+    var canFitThresholdsToMarks: Bool {
+        session.canFitThresholdsToMarks
+    }
+
+    func fitThresholdsToMarks() -> ThresholdFit? {
+        guard let fit = session.thresholdsFittedToMarks() else {
+            return nil
+        }
+        guard fit.thresholds != thresholds else {
+            return fit
+        }
+        registerUndo("Fit Thresholds to Marks")
+        session.updateThresholds(
+            hardReject: fit.thresholds.hardRejectThreshold,
+            pick: fit.thresholds.pickMinScore,
+            review: fit.thresholds.reviewMinScore
+        )
+        notify()
+        onTriageStateChange?()
+        return fit
     }
 
     var thresholdsMatchRubric: Bool {

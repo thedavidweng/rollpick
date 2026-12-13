@@ -104,7 +104,8 @@ public struct DecisionEvaluator: Sendable {
                 policy: thresholds,
                 isBurstChampion: evaluation.isBurstChampion,
                 capsBurstNonChampion: !evaluation.isBurstChampion && hasResolvedBurstChampion,
-                missingRequiredAnswer: false
+                missingRequiredAnswer: rubric.hardGates.contains { evaluation.gateResults[$0.id] == nil }
+                    || rubric.aestheticScores.contains { evaluation.scoreResults[$0.id] == nil }
             )
             return PhotoEvaluation(
                 assetID: evaluation.assetID,

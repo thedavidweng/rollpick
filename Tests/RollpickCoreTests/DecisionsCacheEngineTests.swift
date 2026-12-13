@@ -1010,14 +1010,16 @@ struct DecisionsCacheEngineTests {
         burstGroupID: String? = nil,
         rejectReasons: [String] = []
     ) -> PhotoEvaluation {
-        PhotoEvaluation(
+        // Every answer of the test rubric, so re-evaluation treats the photo as fully scored.
+        let rubric = makeTestRubric()
+        return PhotoEvaluation(
             assetID: id,
             stem: stem,
             verdict: verdict,
             starRating: verdict == .reject ? 0 : 3,
             colorLabel: verdict == .reject ? .red : .yellow,
-            gateResults: [:],
-            scoreResults: [:],
+            gateResults: Dictionary(uniqueKeysWithValues: rubric.hardGates.map { ($0.id, 0.0) }),
+            scoreResults: Dictionary(uniqueKeysWithValues: rubric.aestheticScores.map { ($0.id, weightedScore) }),
             weightedScore: weightedScore,
             minConfidence: 0.55,
             rejectReasons: rejectReasons,

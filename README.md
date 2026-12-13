@@ -47,6 +47,8 @@ dist/Rollpick.app/Contents/MacOS/rollpick
 
 The inspector shows why each photo landed where it did: the overall score out of 100, each answer behind it, and how close each hard gate came to its reject threshold. When AI Cull preferred another frame of a burst, the inspector says so, and `B` keeps the current frame instead.
 
+If too many photos land in Review, mark a few dozen yourself as Pick, Review, or Reject, then open **Thresholds** in the inspector and choose **Fit to My Marks**. Rollpick moves the Pick and Review cutoffs to where the AI agrees with the most of your marks, using the answers it already has, so no API calls are made. `⌘Z` undoes it.
+
 ## Keyboard shortcuts
 
 | Keys | Action |
@@ -130,6 +132,12 @@ Reclassify a saved session after changing normalized thresholds. Manual override
 rollpick report photos/ --pick-min 0.7 --write
 rollpick report photos/Rollpick.json --reset
 rollpick report photos/Rollpick.json --review-min 0.5 --out adjusted-session.json
+```
+
+`--fit-to-marks` sets the pick and review minimums that agree with the most of your Pick, Review, and Reject marks, and prints how many marks agree before and after:
+
+```sh
+rollpick report photos/ --fit-to-marks --write
 ```
 
 Preview or write outputs. Dry-run is the default; `--yes` is required for mutations:

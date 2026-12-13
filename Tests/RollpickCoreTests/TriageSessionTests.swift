@@ -97,6 +97,132 @@ struct TriageSessionTests {
         #expect(session.overridesByStem.keys.sorted() == ["frame-a"])
     }
 
+    @Test func thresholdsFitTheMarksAndStayCloseToTheCurrentOnes() throws {
+        let rubric = makeRubric()
+        let scores = ["reject-me": 0.50, "unmarked": 0.52, "review-me": 0.55, "pick-a": 0.58, "pick-b": 0.60]
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: scores.map { makeEvaluation(stem: $0.key, verdict: .review, starRating: 2, weightedScore: $0.value) }
+        )
+        var session = TriageSession(report: report, rubric: rubric)
+        #expect(session.thresholdsFittedToMarks() == nil)
+        #expect(!session.canFitThresholdsToMarks)
+
+        try session.setVerdicts(["reject-me": .reject, "review-me": .review, "pick-a": .pick, "pick-b": .pick])
+        #expect(session.canFitThresholdsToMarks)
+        let fitted = session.fitThresholdsToMarks()
+        let fit = try #require(fitted)
+
+        #expect(fit.thresholds.pickMinScore == 0.58)
+        #expect(fit.thresholds.reviewMinScore == 0.51)
+        #expect(fit.agreeingMarksBefore == 1)
+        #expect(fit.agreeingMarks == 4)
+        #expect(session.baseEvaluationsByStem["unmarked"]?.verdict == .review)
+    }
+
+    @Test func fittingNeverReturnsReviewAbovePickAndIgnoresPlaceholdersAfterRestore() throws {
+        let rubric = makeRubric()
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: [
+                makeEvaluation(stem: "low", verdict: .review, starRating: 2, weightedScore: 0.60),
+                makeEvaluation(stem: "high", verdict: .review, starRating: 2, weightedScore: 0.95),
+            ]
+        )
+        var session = TriageSession(report: report, rubric: rubric, stemOrder: ["low", "high", "added-later"])
+        session.updateThresholds(hardReject: 0.8, pick: 0.7, review: 0.9)
+        try session.setVerdicts(["low": .reject, "high": .pick, "added-later": .review])
+
+        let fit = try #require(session.thresholdsFittedToMarks())
+        #expect(fit.thresholds.reviewMinScore <= fit.thresholds.pickMinScore)
+        #expect(fit.markCount == 2)
+
+        let restored = TriageSession(persisted: try #require(session.makePersistedSession()), rubric: rubric)
+        #expect(restored.thresholdsFittedToMarks()?.markCount == 2)
+    }
+
+    @Test func aReportFinishedAfterAThresholdChangeIsClassifiedWithTheNewThresholds() {
+        let rubric = makeRubric(pickMinScore: 0.7)
+        let lowered = ThresholdPolicy(
+            hardRejectThreshold: rubric.thresholds.hardRejectThreshold,
+            minConfidence: rubric.thresholds.minConfidence,
+            pickMinScore: 0.5,
+            reviewMinScore: rubric.thresholds.reviewMinScore,
+            starCutoffs: rubric.thresholds.starCutoffs
+        )
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: [makeEvaluation(stem: "frame-a", verdict: .review, starRating: 3, weightedScore: 0.6)]
+        )
+
+        let session = TriageSession(report: report, rubric: rubric, thresholds: lowered)
+
+        #expect(session.evaluationsByStem["frame-a"]?.verdict == .pick)
+    }
+
+    @Test func changingThresholdsKeepsPhotosMarkedByHandThatAICullDidNotScore() throws {
+        let rubric = makeRubric()
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: [makeEvaluation(stem: "scored", verdict: .review, starRating: 3, weightedScore: 0.6)]
+        )
+        var session = TriageSession(report: report, rubric: rubric, stemOrder: ["scored", "added-later"])
+        try session.setVerdict(.pick, for: "added-later")
+
+        session.updateThresholds(hardReject: 0.8, pick: 0.5, review: 0.4)
+
+        #expect(session.evaluationsByStem["added-later"]?.verdict == .pick)
+        #expect(session.overridesByStem["added-later"]?.verdict == .pick)
+    }
+
+    @Test func aPhotoMissingAnAnswerStaysInReviewWhateverTheThresholds() {
+        let base = makeRubric()
+        let rubric = RubricConfig(
+            version: base.version,
+            model: base.model,
+            resolution: base.resolution,
+            hardGates: [],
+            aestheticScores: [
+                ScoreQuestionSpec(id: "composition", instructions: "rate it", weight: 1, levels: [
+                    ScoreLevelSpec(score: 0, description: "poor"),
+                    ScoreLevelSpec(score: 1, description: "good"),
+                ]),
+                ScoreQuestionSpec(id: "impact", instructions: "rate it", weight: 1, levels: [
+                    ScoreLevelSpec(score: 0, description: "poor"),
+                    ScoreLevelSpec(score: 1, description: "good"),
+                ]),
+            ],
+            burstComparison: base.burstComparison,
+            thresholds: base.thresholds
+        )
+        let partial = PhotoEvaluation(
+            assetID: "partial",
+            stem: "partial",
+            verdict: .review,
+            starRating: 3,
+            colorLabel: .yellow,
+            gateResults: [:],
+            scoreResults: ["composition": 0.9],
+            weightedScore: 0.9,
+            minConfidence: 0.55,
+            isBurstChampion: false,
+            evaluatedAt: fixedDate()
+        )
+        let report = CullReport(model: "test-model", rubricVersion: rubric.version, generatedAt: fixedDate(), evaluations: [partial])
+
+        let reevaluated = DecisionEvaluator().reevaluate(report: report, rubric: rubric, thresholds: rubric.thresholds)
+
+        #expect(reevaluated.evaluations.first?.verdict == .review)
+    }
+
     @Test func editsKeepTheFingerprintOfTheRubricThatScoredTheSession() throws {
         let base = makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)
         let persisted = PersistedCullSession(
