@@ -237,7 +237,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                 let sessionStore = self.sessionStore
                 async let persistedResult = Task.detached(priority: .userInitiated) { () -> (PersistedCullSession?, String?) in
                     do {
-                        sessionStore.migrateLegacyResults(in: rootURL)
                         return (try sessionStore.load(folder: rootURL), nil)
                     } catch {
                         return (nil, error.localizedDescription)

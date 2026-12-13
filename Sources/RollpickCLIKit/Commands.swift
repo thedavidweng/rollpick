@@ -269,7 +269,6 @@ enum CLICommands {
 
         let sessionStore = CLISession.store
         let cacheURL = command.cache.map { CLIPath.url($0) } ?? sessionStore.cacheURL
-        sessionStore.migrateLegacyResults(in: rootURL, cacheURL: cacheURL)
         let reportURL = command.report.map { CLIPath.url($0) } ?? sessionStore.sessionURL(for: rootURL)
         try FileManager.default.createDirectory(
             at: cacheURL.deletingLastPathComponent(),
