@@ -246,6 +246,25 @@ final class CullSessionStore {
         notify()
     }
 
+    var canFitThresholdsToMarks: Bool {
+        let marks = session.overridesByStem.values.compactMap(\.verdict)
+        return hasAIReport && marks.contains(.pick) && marks.contains { $0 != .pick }
+    }
+
+    func fitThresholdsToMarks() -> ThresholdFit? {
+        guard let fit = session.thresholdsFittedToMarks() else {
+            return nil
+        }
+        registerUndo("Fit Thresholds to Marks")
+        session.updateThresholds(
+            hardReject: fit.thresholds.hardRejectThreshold,
+            pick: fit.thresholds.pickMinScore,
+            review: fit.thresholds.reviewMinScore
+        )
+        notify()
+        return fit
+    }
+
     var thresholdsMatchRubric: Bool {
         thresholds == rubric.thresholds
     }

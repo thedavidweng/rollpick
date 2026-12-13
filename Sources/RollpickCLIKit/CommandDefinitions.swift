@@ -93,6 +93,7 @@ struct ReportCommand: ParsableCommand {
               rollpick report photos/Rollpick.json --pick-min 0.7 --write
               rollpick report photos/ --review-min 0.5 --out adjusted.json
               rollpick report photos/Rollpick.json --reset --json
+              rollpick report photos/ --fit-to-marks --write
             """
     )
 
@@ -123,6 +124,9 @@ struct ReportCommand: ParsableCommand {
     @Flag(name: .customLong("reset"), help: "Reset all thresholds to the selected rubric before re-evaluating")
     var reset = false
 
+    @Flag(name: .customLong("fit-to-marks"), help: "Set the pick and review minimums that agree best with your Pick/Review/Reject marks")
+    var fitToMarks = false
+
     @Flag(name: .customLong("json"), help: "Print a compact machine-readable summary")
     var json = false
 
@@ -141,6 +145,9 @@ struct ReportCommand: ParsableCommand {
         }
         if reset, pickMin != nil || reviewMin != nil || hardReject != nil || minConfidence != nil {
             throw ValidationError("--reset cannot be used together with threshold options")
+        }
+        if fitToMarks, reset || pickMin != nil || reviewMin != nil {
+            throw ValidationError("--fit-to-marks cannot be used together with --reset, --pick-min, or --review-min")
         }
         if write, out != nil {
             throw ValidationError("--write cannot be used together with --out")

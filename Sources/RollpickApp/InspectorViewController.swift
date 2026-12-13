@@ -124,7 +124,8 @@ final class InspectorViewController: NSViewController {
     private let thresholdSection = NSStackView()
     private let thresholdBody = NSStackView()
     private let thresholdDisclosure = NSButton()
-    private let resetThresholdsButton = NSButton(title: "Reset to Rubric Defaults", target: nil, action: nil)
+    private let resetThresholdsButton = NSButton(title: "Reset", target: nil, action: nil)
+    private let fitThresholdsButton = NSButton(title: "Fit to My Marks", target: nil, action: nil)
     private let hardSlider = TrackingSlider()
     private let pickSlider = TrackingSlider()
     private let reviewSlider = TrackingSlider()
@@ -133,6 +134,7 @@ final class InspectorViewController: NSViewController {
     private let reviewValueLabel = NSTextField(labelWithString: "")
 
     var onKeepBestOfBurst: (@MainActor () -> Void)?
+    var onFitThresholdsToMarks: (@MainActor () -> Void)?
 
     init(store: CullSessionStore) {
         self.store = store
@@ -420,7 +422,16 @@ final class InspectorViewController: NSViewController {
         resetThresholdsButton.controlSize = .small
         resetThresholdsButton.target = self
         resetThresholdsButton.action = #selector(resetThresholds(_:))
-        thresholdBody.addArrangedSubview(resetThresholdsButton)
+        resetThresholdsButton.toolTip = "Go back to the rubric’s thresholds"
+        fitThresholdsButton.bezelStyle = .rounded
+        fitThresholdsButton.controlSize = .small
+        fitThresholdsButton.target = self
+        fitThresholdsButton.action = #selector(fitThresholdsToMarks(_:))
+        fitThresholdsButton.toolTip = "Set Pick and Review so the AI agrees with as many of your Pick, Review and Reject marks as it can. Mark at least one Pick and one Review or Reject first."
+        let thresholdButtons = NSStackView(views: [fitThresholdsButton, resetThresholdsButton])
+        thresholdButtons.orientation = .horizontal
+        thresholdButtons.spacing = 8
+        thresholdBody.addArrangedSubview(thresholdButtons)
         thresholdSection.addArrangedSubview(thresholdBody)
     }
 
@@ -549,6 +560,7 @@ final class InspectorViewController: NSViewController {
         thresholdDisclosure.state = showsThresholds ? .on : .off
         thresholdBody.isHidden = !showsThresholds
         resetThresholdsButton.isEnabled = !store.thresholdsMatchRubric
+        fitThresholdsButton.isEnabled = store.canFitThresholdsToMarks
         guard !hardSlider.isTracking, !pickSlider.isTracking, !reviewSlider.isTracking else {
             return
         }
@@ -605,6 +617,10 @@ final class InspectorViewController: NSViewController {
             review: reviewSlider.doubleValue,
             registersUndo: !sender.isTracking
         )
+    }
+
+    @objc private func fitThresholdsToMarks(_ sender: Any?) {
+        onFitThresholdsToMarks?()
     }
 
     @objc private func resetThresholds(_ sender: Any?) {
