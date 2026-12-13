@@ -6,6 +6,8 @@ final class StatusBarView: NSView {
     private let leftLabel = NSTextField(labelWithString: "No folder open")
     private let noticeLabel = NSTextField(labelWithString: "")
     private let rightLabel = NSTextField(labelWithString: "")
+    /// AI Cull progress, beside the summary that describes it. Folder reading has its own message in the grid.
+    let progressIndicator = NSProgressIndicator()
     private var noticeTask: Task<Void, Never>?
     private var hint = ""
 
@@ -31,7 +33,12 @@ final class StatusBarView: NSView {
         leadingSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         trailingSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let stack = NSStackView(views: [leftLabel, leadingSpacer, noticeLabel, trailingSpacer, rightLabel])
+        progressIndicator.style = .bar
+        progressIndicator.controlSize = .small
+        progressIndicator.isHidden = true
+        progressIndicator.widthAnchor.constraint(equalToConstant: 120).isActive = true
+
+        let stack = NSStackView(views: [leftLabel, progressIndicator, leadingSpacer, noticeLabel, trailingSpacer, rightLabel])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8
@@ -95,6 +102,12 @@ final class StatusBarView: NSView {
             self.noticeTask = nil
             self.showHint()
         }
+    }
+
+    func clearNotice() {
+        noticeTask?.cancel()
+        noticeTask = nil
+        showHint()
     }
 
     private func showHint() {

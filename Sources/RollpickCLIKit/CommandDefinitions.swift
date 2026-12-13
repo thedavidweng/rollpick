@@ -1,4 +1,5 @@
 import ArgumentParser
+import RollpickCore
 
 struct ScanCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -36,7 +37,7 @@ struct ScanCommand: AsyncParsableCommand {
     var cache: String?
 
     @Option(name: .customLong("max-px"), help: ArgumentHelp("Maximum rendition long edge in pixels", valueName: "int"))
-    var maximumPixelSize = 1_536
+    var maximumPixelSize = CullEngine.defaultMaximumPixelSize
 
     @Flag(name: .customLong("burst"), inversion: .prefixedNo, exclusivity: .exclusive, help: "Enable burst clustering (default); use --no-burst to disable burst clustering and champion comparison")
     var burst = true
@@ -250,7 +251,7 @@ struct BenchCommand: AsyncParsableCommand {
     var directory: String
 
     @Option(name: .customLong("max-px"), help: ArgumentHelp("Maximum rendition long edge in pixels", valueName: "int"))
-    var maximumPixelSize = 1_536
+    var maximumPixelSize = CullEngine.defaultMaximumPixelSize
 
     @Flag(name: .customLong("vision"), help: "Also benchmark Vision FeaturePrint generation")
     var vision = false

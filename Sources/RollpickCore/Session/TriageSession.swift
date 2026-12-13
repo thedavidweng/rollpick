@@ -43,12 +43,15 @@ public struct TriageSession: Equatable, Sendable {
         self.assetBurstGroupIDs = assetBurstGroupIDs
     }
 
+    /// A session for a fresh AI report. `manualOverrides` carries the user's marks across a re-cull; marks for
+    /// photos the report doesn't cover are dropped.
     public init(
         report: CullReport,
         rubric: RubricConfig,
         thresholds: ThresholdPolicy? = nil,
         stemOrder: [String] = [],
-        assetBurstGroupIDs: [String: String] = [:]
+        assetBurstGroupIDs: [String: String] = [:],
+        manualOverrides: [String: ManualTriageOverride] = [:]
     ) {
         self.init(rubric: rubric, stemOrder: stemOrder, assetBurstGroupIDs: assetBurstGroupIDs)
         let evaluations = Self.uniqueEvaluations(report.evaluations)
@@ -60,6 +63,7 @@ public struct TriageSession: Equatable, Sendable {
             evaluations.map { ($0.stem, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        self.overridesByStem = manualOverrides.filter { baseEvaluationsByStem[$0.key] != nil && !$0.value.isEmpty }
         rebuildEffectiveEvaluations()
     }
 

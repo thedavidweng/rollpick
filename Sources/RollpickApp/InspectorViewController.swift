@@ -232,7 +232,7 @@ final class InspectorViewController: NSViewController {
                     provider: provider,
                     rubricModel: self.store.rubric.model
                 ) ?? self.store.rubric.model,
-                maximumPixelSize: 1_600
+                maximumPixelSize: CullEngine.defaultMaximumPixelSize
             )
             guard !Task.isCancelled, self.selectedRow?.asset.captureStem == row.asset.captureStem else {
                 return
