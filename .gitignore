@@ -10,5 +10,5 @@ DerivedData/
 dist/
 
 # Rollpick local state
-.rollpick/
+Rollpick.json
 *.sqlite*

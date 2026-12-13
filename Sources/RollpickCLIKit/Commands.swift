@@ -267,11 +267,9 @@ enum CLICommands {
         let started = ContinuousClock.now
         let assets = try DirectoryScanner().scan(rootURL: rootURL)
 
-        let rollpickDirectory = rootURL.appendingPathComponent(".rollpick", isDirectory: true)
-        let cacheURL = command.cache.map { CLIPath.url($0) }
-            ?? rollpickDirectory.appendingPathComponent("cache.sqlite")
-        let reportURL = command.report.map { CLIPath.url($0) }
-            ?? rollpickDirectory.appendingPathComponent("report.json")
+        let sessionStore = CLISession.store
+        let cacheURL = command.cache.map { CLIPath.url($0) } ?? sessionStore.cacheURL
+        let reportURL = command.report.map { CLIPath.url($0) } ?? sessionStore.sessionURL(for: rootURL)
         try FileManager.default.createDirectory(
             at: cacheURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -319,6 +317,9 @@ enum CLICommands {
         progressReporter.finish(finalJSON: true)
         let burstCount = Set(report.evaluations.compactMap(\.burstGroupID)).count
         try CLIFormat.writeJSON(report, to: reportURL)
+        if command.report == nil {
+            sessionStore.removeCopiesOutsideConfiguredLocation(folder: rootURL)
+        }
 
         let elapsedMs = CLIFormat.milliseconds(started.duration(to: ContinuousClock.now))
         let cacheStats = await answerCache.stats()
@@ -495,12 +496,13 @@ enum CLICommands {
 
         let outputURL: URL?
         if command.write {
-            outputURL = loaded.url
+            try loaded.write(updatedSession)
+            outputURL = loaded.writeURL
+        } else if let out = command.out {
+            outputURL = CLIPath.url(out)
+            try SessionReportStore.save(updatedSession, to: CLIPath.url(out))
         } else {
-            outputURL = command.out.map { CLIPath.url($0) }
-        }
-        if let outputURL {
-            try SessionReportStore.save(updatedSession, to: outputURL)
+            outputURL = nil
         }
 
         let updatedReport = CullReport(
@@ -557,13 +559,8 @@ enum CLICommands {
     static func apply(_ command: ApplyCommand) async throws {
         let reportURL = TriageSessionSupport.reportURL(for: command.reportPath)
         let report = try loadReport(at: reportURL)
-        var assetRootURL = reportURL.deletingLastPathComponent()
-        if assetRootURL.lastPathComponent == ".rollpick" {
-            assetRootURL.deleteLastPathComponent()
-        }
-        if let assetRoot = command.assetRoot {
-            assetRootURL = try validatedDirectoryURL(assetRoot)
-        }
+        let assetRootURL = try command.assetRoot.map(validatedDirectoryURL)
+            ?? TriageSessionSupport.photoFolder(for: command.reportPath)
         let assets = try DirectoryScanner().scan(rootURL: assetRootURL)
         let options = ApplyOptions(
             writeXMP: command.xmp,
@@ -775,7 +772,7 @@ enum CLICommands {
         }
     }
 
-    private static func validatedDirectoryURL(_ path: String) throws -> URL {
+    static func validatedDirectoryURL(_ path: String) throws -> URL {
         let url = CLIPath.url(path)
         var isDirectory = ObjCBool(false)
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {

@@ -2,15 +2,9 @@ import AppKit
 import RollpickCore
 import UniformTypeIdentifiers
 
-enum MainWindowError: LocalizedError {
-    case noOpenFolder
-
-    var errorDescription: String? {
-        switch self {
-        case .noOpenFolder:
-            "Open a photo folder first."
-        }
-    }
+extension Notification.Name {
+    /// Posted by Settings after the session-location preference changes.
+    static let sessionLocationDidChange = Notification.Name("RollpickSessionLocationDidChange")
 }
 
 @MainActor
@@ -79,6 +73,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         configureToolbar()
         wireCallbacks()
         updateChrome()
+        NotificationCenter.default.addObserver(forName: .sessionLocationDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.moveSessionToConfiguredLocation()
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -235,9 +234,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                 async let scannedAssets = Task.detached(priority: .userInitiated) {
                     try DirectoryScanner().scan(rootURL: rootURL)
                 }.value
+                let sessionStore = self.sessionStore
                 async let persistedResult = Task.detached(priority: .userInitiated) { () -> (PersistedCullSession?, String?) in
                     do {
-                        return (try SessionReportStore.load(rootURL: rootURL), nil)
+                        return (try sessionStore.load(folder: rootURL), nil)
                     } catch {
                         return (nil, error.localizedDescription)
                     }
@@ -847,12 +847,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                 return
             }
             self.reportSaveTask = nil
+            let sessionStore = self.sessionStore
             self.reportQueue.async { [weak self] in
                 do {
-                    try SessionReportStore.save(snapshot, rootURL: rootURL)
+                    try sessionStore.save(snapshot, folder: rootURL)
                 } catch {
                     Task { @MainActor in
-                        self?.statusBar.showNotice("Your marks could not be saved to .rollpick/report.json. Check that the folder is writable.")
+                        self?.showSaveFailure(sessionStore)
                     }
                 }
             }
@@ -875,22 +876,55 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         guard let rootURL = store.rootURL, let snapshot = store.makePersistedSession() else {
             return false
         }
+        let sessionStore = self.sessionStore
         do {
             try reportQueue.sync {
-                try SessionReportStore.save(snapshot, rootURL: rootURL)
+                try sessionStore.save(snapshot, folder: rootURL)
             }
             return true
         } catch {
-            statusBar.showNotice("Your marks could not be saved to .rollpick/report.json. Check that the folder is writable.")
+            showSaveFailure(sessionStore)
             return false
         }
     }
 
-    private func ensureAnswerCache() throws -> SQLiteAnswerCache {
+    /// Moves the open folder's session right away instead of at the next mark. A saved session the app did not
+    /// install (scored with another rubric) is moved as it is.
+    private func moveSessionToConfiguredLocation() {
+        reportSaveTask?.cancel()
+        reportSaveTask = nil
         guard let rootURL = store.rootURL else {
-            throw MainWindowError.noOpenFolder
+            return
         }
-        let cacheURL = SessionReportStore.cacheURL(for: rootURL)
+        if store.makePersistedSession() != nil {
+            persistReportNow()
+            return
+        }
+        let sessionStore = self.sessionStore
+        do {
+            try reportQueue.sync {
+                if let saved = try sessionStore.load(folder: rootURL) {
+                    try sessionStore.save(saved, folder: rootURL)
+                }
+            }
+        } catch {
+            showSaveFailure(sessionStore)
+        }
+    }
+
+    /// Read on every use, so a change in Settings applies to the next save.
+    private var sessionStore: SessionReportStore {
+        SessionReportStore(defaults: .standard)
+    }
+
+    private func showSaveFailure(_ sessionStore: SessionReportStore) {
+        statusBar.showNotice(sessionStore.location == .photoFolder
+            ? "Your marks could not be saved to \(SessionReportStore.fileName) in this folder. If the folder is read-only, choose Save Results: In Rollpick's Library in Settings."
+            : "Your marks could not be saved to Rollpick's library.")
+    }
+
+    private func ensureAnswerCache() throws -> SQLiteAnswerCache {
+        let cacheURL = sessionStore.cacheURL
         if let answerCache, answerCacheURL == cacheURL {
             return answerCache
         }

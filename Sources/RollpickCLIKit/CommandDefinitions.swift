@@ -29,10 +29,10 @@ struct ScanCommand: AsyncParsableCommand {
     @Option(name: .customLong("rubric"), help: ArgumentHelp("Rubric JSON (default: embedded photography rubric)", valueName: "path"), completion: .file(extensions: ["json"]))
     var rubric: String?
 
-    @Option(name: .customLong("report"), help: ArgumentHelp("Report output (default: <dir>/.rollpick/report.json)", valueName: "path"), completion: .file(extensions: ["json"]))
+    @Option(name: .customLong("report"), help: ArgumentHelp("Report output (default: the folder's session; see rollpick session path)", valueName: "path"), completion: .file(extensions: ["json"]))
     var report: String?
 
-    @Option(name: .customLong("cache"), help: ArgumentHelp("Answer cache (default: <dir>/.rollpick/cache.sqlite)", valueName: "sqlite-path"), completion: .file(extensions: ["sqlite"]))
+    @Option(name: .customLong("cache"), help: ArgumentHelp("Answer cache (default: Rollpick's shared answer cache)", valueName: "sqlite-path"), completion: .file(extensions: ["sqlite"]))
     var cache: String?
 
     @Option(name: .customLong("max-px"), help: ArgumentHelp("Maximum rendition long edge in pixels", valueName: "int"))
@@ -85,13 +85,13 @@ struct ReportCommand: ParsableCommand {
         commandName: "report",
         abstract: "Re-evaluate a saved cull session locally with adjusted thresholds",
         discussion: """
-            Re-evaluate cached scores locally with new threshold values while preserving manual overrides. This makes no API calls. A photo folder resolves to <folder>/.rollpick/report.json.
+            Re-evaluate cached scores locally with new threshold values while preserving manual overrides. This makes no API calls. A photo folder resolves to its saved session; see rollpick session path.
             Weighted scores, pick minimums, review minimums, and star cutoffs use the normalized 0.0...1.0 scale.
 
             Examples:
-              rollpick report photos/.rollpick/report.json --pick-min 0.7 --write
+              rollpick report photos/Rollpick.json --pick-min 0.7 --write
               rollpick report photos/ --review-min 0.5 --out adjusted.json
-              rollpick report photos/.rollpick/report.json --reset --json
+              rollpick report photos/Rollpick.json --reset --json
             """
     )
 
@@ -156,11 +156,11 @@ struct ApplyCommand: AsyncParsableCommand {
         commandName: "apply",
         abstract: "Preview or apply XMP sidecars, Finder tags, or Photos ratings",
         discussion: """
-            Preview or apply metadata outputs. Assets are resolved by scanning the directory containing the report, or the parent directory when the report lives in .rollpick. Dry-run is the default; mutations require --yes.
+            Preview or apply metadata outputs. Assets are resolved by scanning the photo folder, or the directory containing the report. Dry-run is the default; mutations require --yes.
 
             Examples:
-              rollpick apply photos/.rollpick/report.json --xmp
-              rollpick apply photos/.rollpick/report.json --xmp --finder-tags --yes
+              rollpick apply photos/Rollpick.json --xmp
+              rollpick apply photos/Rollpick.json --xmp --finder-tags --yes
               rollpick apply photos/ --xmp --dry-run
             """
     )
@@ -208,8 +208,8 @@ struct EvalCommand: ParsableCommand {
             Measure a report against labeled manifest samples.
 
             Examples:
-              rollpick eval labels.json --report photos/.rollpick/report.json
-              rollpick eval labels.json --report photos/.rollpick/report.json --sweep --json
+              rollpick eval labels.json --report photos/Rollpick.json
+              rollpick eval labels.json --report photos/Rollpick.json --sweep --json
             """
     )
 

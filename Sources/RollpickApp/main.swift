@@ -50,8 +50,9 @@ if arguments.contains("--smoke-check") {
             guard let snapshot = store.makePersistedSession() else {
                 throw SmokeCheckError.storeInvariantFailed
             }
-            try SessionReportStore.save(snapshot, rootURL: smokeRoot)
-            guard let persisted = try SessionReportStore.load(rootURL: smokeRoot) else {
+            let smokeStore = SessionReportStore(location: .photoFolder, libraryURL: smokeRoot)
+            try smokeStore.save(snapshot, folder: smokeRoot)
+            guard let persisted = try smokeStore.load(folder: smokeRoot) else {
                 throw SmokeCheckError.storeInvariantFailed
             }
             let restoredStore = CullSessionStore(rubric: rubric)
@@ -64,7 +65,7 @@ if arguments.contains("--smoke-check") {
             }
             let plainReport = try JSONDecoder().decode(
                 CullReport.self,
-                from: Data(contentsOf: SessionReportStore.reportURL(for: smokeRoot))
+                from: Data(contentsOf: smokeStore.sessionURL(for: smokeRoot))
             )
             guard plainReport.evaluations.first?.verdict == .pick,
                 plainReport.evaluations.first?.starRating == 5

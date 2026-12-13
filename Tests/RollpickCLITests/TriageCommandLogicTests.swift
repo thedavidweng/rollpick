@@ -4,6 +4,19 @@ import RollpickCore
 
 @testable import RollpickCLIKit
 
+/// Keeps every test off the developer's real session-location setting and library; child tests inherit the task-local store.
+struct IsolatedSessionStore: SuiteTrait, TestScoping {
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        let library = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rollpick-cli-library-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: library) }
+        try await CLISession.$store.withValue(SessionReportStore(location: .photoFolder, libraryURL: library)) {
+            try await function()
+        }
+    }
+}
+
+@Suite(IsolatedSessionStore())
 struct TriageCommandLogicTests {
     @Test func listRowsFilterManualAndSort() throws {
         let evaluations = [
@@ -88,7 +101,7 @@ struct TriageCommandLogicTests {
         let command = try #require(parsed as? MarkCommand)
         try CLICommands.mark(command)
 
-        let saved = try SessionReportStore.load(url: SessionReportStore.reportURL(for: rootURL))
+        let saved = try SessionReportStore.load(url: rootURL.appendingPathComponent(SessionReportStore.fileName))
         #expect(saved.manualOverrides?["frame-a"] == ManualTriageOverride(verdict: .reject, starRating: 1))
         #expect(saved.manualOverrides?["frame-b"] == ManualTriageOverride(verdict: .reject, starRating: 1))
         #expect(saved.evaluations.map(\.verdict) == [.reject, .reject])
@@ -104,7 +117,31 @@ struct TriageCommandLogicTests {
         } catch let CLIError.usage(message) {
             #expect(message.contains("missing"))
         }
-        #expect(try SessionReportStore.load(url: SessionReportStore.reportURL(for: rootURL)) == saved)
+        #expect(try SessionReportStore.load(url: rootURL.appendingPathComponent(SessionReportStore.fileName)) == saved)
+    }
+
+    @Test func libraryLocationResolvesFolderInputAndApplyNeedsTheFolder() throws {
+        let rootURL = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let store = SessionReportStore(location: .library, libraryURL: rootURL.appendingPathComponent("Library"))
+        try CLISession.$store.withValue(store) {
+            let base = [makeEvaluation(stem: "frame-a", verdict: .review, starRating: 2, weightedScore: 0.6)]
+            try writeSession(rootURL: rootURL, baseEvaluations: base)
+            let parsed = try RollpickCommand.parseAsRoot(["mark", rootURL.path, "frame-a", "--verdict", "pick"])
+            try CLICommands.mark(try #require(parsed as? MarkCommand))
+            // The mark moved the session from the photo folder into the library.
+            let folderCopy = rootURL.appendingPathComponent(SessionReportStore.fileName)
+            let libraryFile = store.sessionURL(for: rootURL)
+            #expect(!FileManager.default.fileExists(atPath: folderCopy.path))
+            #expect(TriageSessionSupport.reportURL(for: rootURL.path).path == libraryFile.path)
+            #expect(try SessionReportStore.load(url: libraryFile).manualOverrides?["frame-a"]?.verdict == .pick)
+
+            try SessionReportStore.save(SessionReportStore.load(url: libraryFile), to: folderCopy)
+            #expect(try TriageSessionSupport.photoFolder(for: folderCopy.path).path == rootURL.path)
+            #expect(throws: CLIError.self) {
+                try TriageSessionSupport.photoFolder(for: libraryFile.path)
+            }
+        }
     }
 
     @Test func burstKeepWritesOverridesAndDryRunDoesNotWrite() throws {
@@ -116,7 +153,7 @@ struct TriageCommandLogicTests {
             makeEvaluation(stem: "frame-c", verdict: .pick, starRating: 4, weightedScore: 0.9),
         ]
         try writeSession(rootURL: rootURL, baseEvaluations: base)
-        let reportURL = SessionReportStore.reportURL(for: rootURL)
+        let reportURL = rootURL.appendingPathComponent(SessionReportStore.fileName)
         let original = try SessionReportStore.load(url: reportURL)
 
         let dryParsed = try RollpickCommand.parseAsRoot(["burst", "keep", rootURL.path, "frame-b", "--dry-run"])
@@ -160,7 +197,7 @@ struct TriageCommandLogicTests {
             effectiveEvaluations: [effective],
             overrides: ["frame-a": ManualTriageOverride(verdict: .reject, starRating: 0)]
         )
-        let reportURL = SessionReportStore.reportURL(for: rootURL)
+        let reportURL = rootURL.appendingPathComponent(SessionReportStore.fileName)
 
         let parsed = try RollpickCommand.parseAsRoot(["report", rootURL.path, "--pick-min", "0.7", "--write"])
         try CLICommands.report(try #require(parsed as? ReportCommand))
@@ -204,7 +241,7 @@ struct TriageCommandLogicTests {
 
         try CLICommands.report(try #require(parsed as? ReportCommand))
 
-        let saved = try SessionReportStore.load(url: SessionReportStore.reportURL(for: rootURL))
+        let saved = try SessionReportStore.load(url: rootURL.appendingPathComponent(SessionReportStore.fileName))
         #expect(saved.evaluations.first?.verdict == .pick)
     }
 
@@ -216,7 +253,7 @@ struct TriageCommandLogicTests {
 
         try CLICommands.report(try #require(parsed as? ReportCommand))
 
-        let saved = try SessionReportStore.load(url: SessionReportStore.reportURL(for: rootURL))
+        let saved = try SessionReportStore.load(url: rootURL.appendingPathComponent(SessionReportStore.fileName))
         #expect(saved.evaluations.isEmpty)
         #expect(saved.thresholds?.pickMinScore == 0.7)
     }
@@ -233,7 +270,7 @@ struct TriageCommandLogicTests {
             overrides: ["frame-a": ManualTriageOverride(verdict: .reject, starRating: 0)]
         )
 
-        let report = try CLICommands.loadReport(at: SessionReportStore.reportURL(for: rootURL))
+        let report = try CLICommands.loadReport(at: rootURL.appendingPathComponent(SessionReportStore.fileName))
 
         #expect(report.evaluations.first?.verdict == .reject)
         #expect(report.evaluations.first?.starRating == 0)
@@ -263,7 +300,7 @@ struct TriageCommandLogicTests {
                 thresholds: rubric.thresholds,
                 rubricFingerprint: try rubricFingerprint ?? RubricFingerprint.make(for: RubricResolver.load(path: nil))
             ),
-            rootURL: rootURL
+            to: rootURL.appendingPathComponent(SessionReportStore.fileName)
         )
     }
 

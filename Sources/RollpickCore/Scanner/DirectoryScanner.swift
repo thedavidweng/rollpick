@@ -12,7 +12,7 @@ public struct DirectoryScanner: Sendable {
 
     public init(
         recursive: Bool = true,
-        excludedDirectoryNames: Set<String> = ["@eaDir", "#recycle", "#snapshot", ".git", ".rollpick"],
+        excludedDirectoryNames: Set<String> = ["@eaDir", "#recycle", "#snapshot", ".git"],
         excludedDirectoryPrefixes: [String] = [".sb-", "."],
         excludeCuratedSubdirs: Bool = false
     ) {

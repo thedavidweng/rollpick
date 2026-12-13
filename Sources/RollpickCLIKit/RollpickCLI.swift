@@ -52,6 +52,7 @@ struct RollpickCommand: AsyncParsableCommand {
             BenchCommand.self,
             RubricCommand.self,
             ProviderCommand.self,
+            SessionCommand.self,
             CompletionCommand.self,
         ]
     )

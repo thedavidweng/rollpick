@@ -9,7 +9,7 @@ Rollpick culls a shoot for you. Point it at a folder of RAW or JPEG files and it
 - **A native Mac app.** Pure AppKit, Swift 6, ImageIO, and Vision. Thumbnails come from embedded RAW previews, so a large shoot is browsable right away and stays responsive while it culls.
 - **Decisions you can check.** Hard gates catch closed eyes, unintended blur, edge distractions, severe exposure failures, and accidental frames. Every verdict shows the scores and reasons behind it, and the reject thresholds are drawn right on the score bars.
 - **Burst-aware.** Similar frames are grouped, and 2–6 surviving frames are compared head to head, so only the strongest frame of a burst becomes a pick. The others drop to Review with at most 4 stars.
-- **Nothing changes until you say so.** Marks are saved to `.rollpick/report.json` inside the folder. XMP sidecars, Finder tags, and Apple Photos ratings are written only when you apply them, and a preview comes first.
+- **Nothing changes until you say so.** Results are saved as `Rollpick.json` in the photo folder, or in Rollpick's library if you'd rather the folder stay untouched. XMP sidecars, Finder tags, and Apple Photos ratings are written only when you apply them, and a preview comes first.
 - **A full command-line twin.** The `rollpick` CLI reads and writes the same session file as the app, with JSON output, stable exit codes, and progress events for scripts and AI agents.
 - **Cheap to rerun.** Every model answer is cached by a hash of its question, so editing the rubric re-asks only the questions that changed.
 
@@ -69,7 +69,7 @@ The inspector shows why each photo landed where it did: the overall score out of
 | `⌥⌘I` | Show or hide the inspector |
 | `?` | Show the shortcut guide |
 
-Marking or rating a photo moves to the next one. Turn this off with **Photo › Move to Next Photo After Marking** or in **Settings › General**. Every mark is saved to `.rollpick/report.json` in the background, so there is nothing to save manually.
+Marking or rating a photo moves to the next one. Turn this off with **Photo › Move to Next Photo After Marking** or in **Settings › General**. Every mark is saved in the background, so there is nothing to save manually. See [Where results are saved](#where-results-are-saved).
 
 ## Quickstart: `rollpick` CLI
 
@@ -80,7 +80,7 @@ swift build
 .build/debug/rollpick --help
 ```
 
-Scan a folder and persist the default report to `<folder>/.rollpick/report.json`:
+Scan a folder and save its session where the app would (see [Where results are saved](#where-results-are-saved)):
 
 ```sh
 rollpick scan photos/
@@ -101,7 +101,7 @@ rollpick rubric validate rubric.json
 rollpick rubric validate rubric.json --json
 ```
 
-Inspect and edit the same saved session file the app writes. These commands accept either `<folder>/.rollpick/report.json` or the photo folder itself:
+Inspect and edit the same saved session file the app writes. These commands accept either the photo folder or a session file such as `photos/Rollpick.json`:
 
 ```sh
 rollpick list photos/ --filter bursts --sort score
@@ -128,22 +128,22 @@ Reclassify a saved session after changing normalized thresholds. Manual override
 
 ```sh
 rollpick report photos/ --pick-min 0.7 --write
-rollpick report photos/.rollpick/report.json --reset
-rollpick report photos/.rollpick/report.json --review-min 0.5 --out adjusted-session.json
+rollpick report photos/Rollpick.json --reset
+rollpick report photos/Rollpick.json --review-min 0.5 --out adjusted-session.json
 ```
 
 Preview or write outputs. Dry-run is the default; `--yes` is required for mutations:
 
 ```sh
-rollpick apply photos/.rollpick/report.json --xmp
-rollpick apply photos/.rollpick/report.json --xmp --finder-tags --yes
-rollpick apply photos/.rollpick/report.json --xmp --finder-tags --photos --yes
+rollpick apply photos/Rollpick.json --xmp
+rollpick apply photos/Rollpick.json --xmp --finder-tags --yes
+rollpick apply photos/Rollpick.json --xmp --finder-tags --photos --yes
 ```
 
 Evaluate a labeled manifest and benchmark local rendition performance:
 
 ```sh
-rollpick eval labels.json --report photos/.rollpick/report.json --sweep
+rollpick eval labels.json --report photos/Rollpick.json --sweep
 rollpick bench photos/ --limit 100
 rollpick bench photos/ --vision --json
 ```
@@ -260,7 +260,24 @@ Rollpick never moves or rewrites original image data. Applying culling results c
 - **Finder tags**: Rollpick-managed verdict tags are replaced without removing unrelated user tags.
 - **Photos ratings**: on macOS 27 where the PhotoKit rating API is available, star ratings can be written to matching Apple Photos assets after you explicitly apply them.
 
-Reports, scan caches, and restored app sessions live in the scanned folder's `.rollpick/` directory unless you choose different paths.
+## Where results are saved
+
+A folder's session holds every verdict, rating, and manual mark. **Settings › General › Save results** decides where it goes:
+
+- **In the photo folder** (the default): `Rollpick.json` beside the photos, so results travel with the folder when you move or back it up.
+- **In Rollpick's library**: `~/Library/Application Support/Rollpick/Sessions/`, so the photo folder is never written to. Use this for read-only folders and memory cards.
+
+A session saved under the other setting is still found when you open the folder, and the next save moves it. Model answers go to one shared cache, `~/Library/Application Support/Rollpick/answers.sqlite`. It is keyed by image content, so a re-scan costs nothing even after you move or rename a folder.
+
+The CLI uses the same setting:
+
+```sh
+rollpick session location            # show it
+rollpick session location library    # change it
+rollpick session path photos/ --json # where this folder's session is
+```
+
+`scan --report` and `--cache` still write anywhere you choose.
 
 ## Threshold scale
 

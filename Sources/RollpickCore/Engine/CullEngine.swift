@@ -487,8 +487,8 @@ public struct CullEngine: Sendable {
         for (index, member) in members.enumerated() {
             candidates.append((label: labels[index], jpegData: member.rendition.jpegData()))
         }
-        let sortedSHA256s = members.map(\.renditionSHA256).sorted()
-        let combinedSHA256 = sha256Hex(sortedSHA256s.map { "\($0.utf8.count):\($0)" }.joined(separator: "|"))
+        // Candidate order is part of the key: the answer names a frame by its position label.
+        let combinedSHA256 = sha256Hex(members.map { "\($0.renditionSHA256.utf8.count):\($0.renditionSHA256)" }.joined(separator: "|"))
         let cacheKey = SQLiteAnswerCache.makeCacheKey(
             renditionSHA256: combinedSHA256,
             model: decisionsClient.effectiveModel(fallback: rubric.model),
