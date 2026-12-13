@@ -3,8 +3,22 @@ import RollpickCore
 
 struct LoadedTriageSession {
     let url: URL
+    /// Set when the session was named by its photo folder; writes then follow the session-location setting.
+    let folder: URL?
     let persisted: PersistedCullSession
     let session: TriageSession
+
+    var writeURL: URL {
+        folder.map { CLISession.store.sessionURL(for: $0) } ?? url
+    }
+
+    func write(_ persisted: PersistedCullSession) throws {
+        if let folder {
+            try CLISession.store.save(persisted, folder: folder)
+        } else {
+            try SessionReportStore.save(persisted, to: url)
+        }
+    }
 }
 
 struct TriageListRow: Codable, Equatable {
@@ -109,6 +123,11 @@ struct BurstKeepOutput: Codable {
     let rejected: [String]
 }
 
+enum CLISession {
+    /// The session store from the app's settings; tests bind their own with `$store.withValue`.
+    @TaskLocal static var store = SessionReportStore(defaults: DecisionsProviderSettings.app().defaults)
+}
+
 enum TriageSessionSupport {
     static func load(reportInput: String, rubricPath: String?) throws -> LoadedTriageSession {
         let reportURL = reportURL(for: reportInput)
@@ -122,20 +141,41 @@ enum TriageSessionSupport {
             throw CLIError.runtime("could not decode cull session at \(reportURL.path): \(error.localizedDescription)")
         }
         let rubric = try RubricResolver.load(path: rubricPath)
+        let inputURL = CLIPath.url(reportInput)
         return LoadedTriageSession(
             url: reportURL,
+            folder: isDirectory(inputURL) ? inputURL : nil,
             persisted: persisted,
             session: TriageSession(persisted: persisted, rubric: rubric)
         )
     }
 
+    /// A photo folder resolves to its saved session, wherever the session-location setting keeps it.
     static func reportURL(for input: String) -> URL {
         let inputURL = CLIPath.url(input)
-        var isDirectory = ObjCBool(false)
-        if FileManager.default.fileExists(atPath: inputURL.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            return SessionReportStore.reportURL(for: inputURL)
+        guard isDirectory(inputURL) else {
+            return inputURL
         }
-        return inputURL
+        let store = CLISession.store
+        return store.existingSessionURL(for: inputURL) ?? store.sessionURL(for: inputURL)
+    }
+
+    /// The photos a session describes: the folder itself, or the folder holding a `Rollpick.json`.
+    static func photoFolder(for input: String) throws -> URL {
+        let inputURL = CLIPath.url(input)
+        if isDirectory(inputURL) {
+            return inputURL
+        }
+        let parent = inputURL.deletingLastPathComponent()
+        if parent.standardizedFileURL == CLISession.store.sessionsDirectory.standardizedFileURL {
+            throw CLIError.usage("\(inputURL.lastPathComponent) is kept in Rollpick's library; pass the photo folder or --asset-root instead")
+        }
+        return parent
+    }
+
+    private static func isDirectory(_ url: URL) -> Bool {
+        var isDirectory = ObjCBool(false)
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     static func validateStems(_ stems: [String], session: TriageSession) throws {
@@ -144,11 +184,11 @@ enum TriageSessionSupport {
         }
     }
 
-    static func save(_ session: TriageSession, to url: URL) throws {
+    static func save(_ session: TriageSession, in loaded: LoadedTriageSession) throws {
         guard let persisted = session.makePersistedSession() else {
-            throw CLIError.runtime("session at \(url.path) contains no evaluations to save")
+            throw CLIError.runtime("session at \(loaded.url.path) contains no evaluations to save")
         }
-        try SessionReportStore.save(persisted, to: url)
+        try loaded.write(persisted)
     }
 }
 
@@ -327,7 +367,7 @@ extension CLICommands {
 
         let after = try states(for: command.stems, session: session)
         if !command.dryRun {
-            try TriageSessionSupport.save(session, to: loaded.url)
+            try TriageSessionSupport.save(session, in: loaded)
         }
         let changes = zip(command.stems, zip(before, after)).map { stem, pair in
             TriageMarkChange(stem: stem, before: pair.0, after: pair.1)
@@ -423,7 +463,7 @@ extension CLICommands {
             throw CLIError.usage("stem '\(command.stem)' is not part of a burst")
         }
         if !command.dryRun {
-            try TriageSessionSupport.save(session, to: loaded.url)
+            try TriageSessionSupport.save(session, in: loaded)
         }
 
         if command.json {

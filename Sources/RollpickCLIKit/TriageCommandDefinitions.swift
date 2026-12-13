@@ -24,12 +24,12 @@ struct ListCommand: ParsableCommand {
         commandName: "list",
         abstract: "List evaluations in a saved cull session",
         discussion: """
-            Read <report> as a persisted cull session. A photo folder resolves to <folder>/.rollpick/report.json. Rows use effective evaluations, so manual Pick/Review/Reject and star overrides are included.
+            Read <report> as a persisted cull session. A photo folder resolves to its saved session; see rollpick session path. Rows use effective evaluations, so manual Pick/Review/Reject and star overrides are included.
 
             Examples:
-              rollpick list photos/.rollpick/report.json
+              rollpick list photos/Rollpick.json
               rollpick list photos/ --filter picks --sort score --limit 20
-              rollpick list photos/.rollpick/report.json --manual --json
+              rollpick list photos/Rollpick.json --manual --json
             """
     )
 
@@ -70,10 +70,10 @@ struct ShowCommand: ParsableCommand {
         commandName: "show",
         abstract: "Show effective, AI, and manual evaluations for one photo",
         discussion: """
-            Read <report> as a persisted cull session. A photo folder resolves to <folder>/.rollpick/report.json. JSON output includes the full effective PhotoEvaluation, the AI base PhotoEvaluation, and the manual override or null.
+            Read <report> as a persisted cull session. A photo folder resolves to its saved session; see rollpick session path. JSON output includes the full effective PhotoEvaluation, the AI base PhotoEvaluation, and the manual override or null.
 
             Examples:
-              rollpick show photos/.rollpick/report.json IMG_0001
+              rollpick show photos/Rollpick.json IMG_0001
               rollpick show photos/ IMG_0001 --json
             """
     )
@@ -100,12 +100,12 @@ struct MarkCommand: ParsableCommand {
         commandName: "mark",
         abstract: "Set or clear manual verdicts and star ratings",
         discussion: """
-            Apply one manual triage operation atomically to every stem. A photo folder resolves to <folder>/.rollpick/report.json. At least one of --verdict, --stars, or --clear is required; --clear cannot be combined with the other operations.
+            Apply one manual triage operation atomically to every stem. A photo folder resolves to its saved session; see rollpick session path. At least one of --verdict, --stars, or --clear is required; --clear cannot be combined with the other operations.
 
             Examples:
-              rollpick mark photos/.rollpick/report.json IMG_0001 --verdict pick --stars 5
+              rollpick mark photos/Rollpick.json IMG_0001 --verdict pick --stars 5
               rollpick mark photos/ IMG_0001 IMG_0002 --verdict reject --dry-run
-              rollpick mark photos/.rollpick/report.json IMG_0001 --clear --json
+              rollpick mark photos/Rollpick.json IMG_0001 --clear --json
             """
     )
 
@@ -161,8 +161,8 @@ struct BurstCommand: ParsableCommand {
             Inspect burst groups or keep one frame while rejecting the rest of its burst.
 
             Examples:
-              rollpick burst list photos/.rollpick/report.json
-              rollpick burst keep photos/.rollpick/report.json IMG_0002 --dry-run
+              rollpick burst list photos/Rollpick.json
+              rollpick burst keep photos/Rollpick.json IMG_0002 --dry-run
             """,
         subcommands: [BurstListCommand.self, BurstKeepCommand.self]
     )
@@ -177,7 +177,7 @@ struct BurstListCommand: ParsableCommand {
         commandName: "list",
         abstract: "List burst groups in a saved cull session",
         discussion: """
-            Group frames by burstGroupID and show each group's champion plus effective verdicts. A photo folder resolves to <folder>/.rollpick/report.json.
+            Group frames by burstGroupID and show each group's champion plus effective verdicts. A photo folder resolves to its saved session; see rollpick session path.
 
             Example:
               rollpick burst list photos/ --json
@@ -203,10 +203,10 @@ struct BurstKeepCommand: ParsableCommand {
         commandName: "keep",
         abstract: "Pick one burst frame and reject its siblings",
         discussion: """
-            Keep <stem> as the pick for its burst and reject every other frame in that burst. A photo folder resolves to <folder>/.rollpick/report.json.
+            Keep <stem> as the pick for its burst and reject every other frame in that burst. A photo folder resolves to its saved session; see rollpick session path.
 
             Examples:
-              rollpick burst keep photos/.rollpick/report.json IMG_0002 --dry-run
+              rollpick burst keep photos/Rollpick.json IMG_0002 --dry-run
               rollpick burst keep photos/ IMG_0002 --json
             """
     )

@@ -22,11 +22,11 @@ struct TriageSessionTests {
             rubricFingerprint: "test-fingerprint"
         )
 
-        try SessionReportStore.save(persisted, rootURL: rootURL)
-        let reportURL = SessionReportStore.reportURL(for: rootURL)
+        try SessionReportStore.save(persisted, to: rootURL.appendingPathComponent(SessionReportStore.fileName))
+        let reportURL = rootURL.appendingPathComponent(SessionReportStore.fileName)
 
         #expect(try SessionReportStore.load(url: reportURL) == persisted)
-        #expect(try SessionReportStore.load(rootURL: rootURL) == persisted)
+        #expect(try SessionReportStore(libraryURL: rootURL).load(folder: rootURL) == persisted)
 
         var restored = TriageSession(persisted: persisted, rubric: rubric)
         #expect(restored.evaluationsByStem["frame-a"]?.verdict == .pick)

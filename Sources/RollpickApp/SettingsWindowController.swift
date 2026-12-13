@@ -1,4 +1,5 @@
 import AppKit
+import RollpickCore
 
 /// The standard Settings window: toolbar tabs, the title follows the selected pane, changes apply at once.
 @MainActor
@@ -81,21 +82,44 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         }
         thumbnails.bind(.selectedTag, to: NSUserDefaultsController.shared, withKeyPath: "values.\(GridPreferences.thumbnailSizeKey)")
 
-        let thumbnailNote = NSTextField(labelWithString: "⌘+ and ⌘− also change the size.")
-        thumbnailNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        thumbnailNote.textColor = .secondaryLabelColor
+        let location = NSPopUpButton(frame: .zero, pullsDown: false)
+        location.addItems(withTitles: ["In the Photo Folder", "In Rollpick's Library"])
+        location.selectItem(at: SessionReportStore(defaults: .standard).location == .photoFolder ? 0 : 1)
+        location.target = self
+        location.action = #selector(changeSessionLocation(_:))
+
+        let locationNote = note("""
+            In the photo folder, results are saved as \(SessionReportStore.fileName) and travel with the photos. \
+            In Rollpick's library, the photo folder is never written to. Results saved in either place are always found.
+            """)
+        locationNote.preferredMaxLayoutWidth = 300
 
         let grid = NSGridView(views: [
             [label("Marking:"), autoAdvance],
             [label("Thumbnails:"), thumbnails],
-            [NSGridCell.emptyContentView, thumbnailNote],
+            [NSGridCell.emptyContentView, note("⌘+ and ⌘− also change the size.")],
+            [label("Save results:"), location],
+            [NSGridCell.emptyContentView, locationNote],
         ])
         grid.rowSpacing = 8
         grid.columnSpacing = 8
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing
         grid.row(at: 1).topPadding = 6
+        grid.row(at: 3).topPadding = 6
         view = makePane(grid, width: 460)
+    }
+
+    @objc private func changeSessionLocation(_ sender: NSPopUpButton) {
+        SessionReportStore.saveLocation(sender.indexOfSelectedItem == 0 ? .photoFolder : .library, defaults: .standard)
+        NotificationCenter.default.post(name: .sessionLocationDidChange, object: nil)
+    }
+
+    private func note(_ text: String) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: text)
+        field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        field.textColor = .secondaryLabelColor
+        return field
     }
 
     private func label(_ text: String) -> NSTextField {
