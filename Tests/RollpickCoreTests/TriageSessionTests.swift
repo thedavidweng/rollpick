@@ -122,6 +122,29 @@ struct TriageSessionTests {
         #expect(session.baseEvaluationsByStem["unmarked"]?.verdict == .review)
     }
 
+    @Test func fittingNeverReturnsReviewAbovePickAndIgnoresPlaceholdersAfterRestore() throws {
+        let rubric = makeRubric()
+        let report = CullReport(
+            model: "test-model",
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate(),
+            evaluations: [
+                makeEvaluation(stem: "low", verdict: .review, starRating: 2, weightedScore: 0.60),
+                makeEvaluation(stem: "high", verdict: .review, starRating: 2, weightedScore: 0.95),
+            ]
+        )
+        var session = TriageSession(report: report, rubric: rubric, stemOrder: ["low", "high", "added-later"])
+        session.updateThresholds(hardReject: 0.8, pick: 0.7, review: 0.9)
+        try session.setVerdicts(["low": .reject, "high": .pick, "added-later": .review])
+
+        let fit = try #require(session.thresholdsFittedToMarks())
+        #expect(fit.thresholds.reviewMinScore <= fit.thresholds.pickMinScore)
+        #expect(fit.markCount == 2)
+
+        let restored = TriageSession(persisted: try #require(session.makePersistedSession()), rubric: rubric)
+        #expect(restored.thresholdsFittedToMarks()?.markCount == 2)
+    }
+
     @Test func aReportFinishedAfterAThresholdChangeIsClassifiedWithTheNewThresholds() {
         let rubric = makeRubric(pickMinScore: 0.7)
         let lowered = ThresholdPolicy(

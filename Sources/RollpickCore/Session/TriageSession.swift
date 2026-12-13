@@ -231,8 +231,9 @@ public struct TriageSession: Equatable, Sendable {
                 starCutoffs: thresholds.starCutoffs
             )
         }
-        var best = (policy: thresholds, agreeing: agreement(thresholds), distance: 0.0)
-        let before = best.agreeing
+        let before = agreement(thresholds)
+        // An inverted policy (Review above Pick) is never kept as the answer.
+        var best = (policy: thresholds, agreeing: thresholds.reviewMinScore <= thresholds.pickMinScore ? before : -1, distance: 0.0)
         for pickStep in 0...100 {
             for reviewStep in 0...pickStep {
                 let pick = Double(pickStep) / 100
@@ -254,7 +255,8 @@ public struct TriageSession: Equatable, Sendable {
     }
 
     private func scoredMarks(in report: CullReport) -> [String: CullVerdict] {
-        let scoredStems = Set(report.evaluations.map(\.stem))
+        // A restored session carries placeholders for photos marked by hand; they have no AI scores.
+        let scoredStems = Set(report.evaluations.lazy.filter { !$0.rejectReasons.contains("manual") }.map(\.stem))
         return overridesByStem.compactMapValues(\.verdict).filter { scoredStems.contains($0.key) }
     }
 
