@@ -364,6 +364,7 @@ public struct TriageSession: Equatable, Sendable {
             starRating: override.starRating ?? evaluation.starRating,
             colorLabel: colorLabel,
             gateResults: evaluation.gateResults,
+            gateConfidences: evaluation.gateConfidences,
             scoreResults: evaluation.scoreResults,
             weightedScore: evaluation.weightedScore,
             minConfidence: evaluation.minConfidence,

@@ -71,6 +71,7 @@ public struct DecisionEvaluator: Sendable {
             starRating: outcome.starRating,
             colorLabel: outcome.colorLabel,
             gateResults: gateResults,
+            gateConfidences: gateConfidences,
             scoreResults: scoreResults,
             weightedScore: weightedScore,
             minConfidence: policy.minConfidence,
@@ -91,9 +92,16 @@ public struct DecisionEvaluator: Sendable {
             if evaluation.rejectReasons.contains("manual") {
                 return evaluation
             }
-            var gateConfidences: [String: Double] = [:]
-            for gateID in evaluation.gateResults.keys {
-                gateConfidences[gateID] = evaluation.rejectReasons.contains(gateID) ? 1.0 : 0
+            // Sessions saved before confidences were persisted fall back to the old reconstruction.
+            let gateConfidences: [String: Double]
+            if let stored = evaluation.gateConfidences {
+                gateConfidences = stored
+            } else {
+                var rebuilt: [String: Double] = [:]
+                for gateID in evaluation.gateResults.keys {
+                    rebuilt[gateID] = evaluation.rejectReasons.contains(gateID) ? 1.0 : 0
+                }
+                gateConfidences = rebuilt
             }
             let hasResolvedBurstChampion = evaluation.burstGroupID.map { resolvedBurstGroupIDs.contains($0) } ?? false
             let outcome = makeOutcome(
@@ -114,6 +122,7 @@ public struct DecisionEvaluator: Sendable {
                 starRating: outcome.starRating,
                 colorLabel: outcome.colorLabel,
                 gateResults: evaluation.gateResults,
+                gateConfidences: evaluation.gateConfidences,
                 scoreResults: evaluation.scoreResults,
                 weightedScore: evaluation.weightedScore,
                 minConfidence: thresholds.minConfidence,
