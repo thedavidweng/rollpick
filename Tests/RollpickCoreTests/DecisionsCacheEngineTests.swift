@@ -460,6 +460,58 @@ struct DecisionsCacheEngineTests {
         #expect(reevaluated.generatedAt == initialReport.generatedAt)
     }
 
+    @Test func reevaluationKeepsStoredGateConfidencesWhenTheRejectThresholdIsLowered() throws {
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let evaluator = DecisionEvaluator(now: { fixedDate })
+        let rubric = makeTestRubric()
+        let asset = makeAsset(stem: "confidence-frame")
+        // The gate answer is confident, but 0.6 is below the initial 0.8 reject threshold, so the gate does not fire.
+        let answers: [String: DecisionAnswer] = [
+            "test_gate": .noul(noul: 0.6, confidence: 0.95),
+            "composition": .score(
+                score: 4,
+                probabilities: ["4": 1],
+                legend: ["4": "exceptional"],
+                confidence: 0.95
+            ),
+        ]
+        let initial = evaluator.evaluate(asset: asset, answers: answers, rubric: rubric)
+        #expect(initial.verdict == .pick)
+        #expect(initial.gateConfidences == ["test_gate": 0.95])
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let restored = try decoder.decode(PhotoEvaluation.self, from: encoder.encode(initial))
+        #expect(restored == initial)
+
+        let lowered = ThresholdPolicy(
+            hardRejectThreshold: 0.5,
+            minConfidence: 0.55,
+            pickMinScore: 0.75,
+            reviewMinScore: 0.5,
+            starCutoffs: rubric.thresholds.starCutoffs
+        )
+        let fresh = evaluator.evaluate(asset: asset, answers: answers, rubric: rubric, thresholds: lowered)
+        #expect(fresh.verdict == .reject)
+
+        let report = CullReport(
+            model: rubric.model,
+            rubricVersion: rubric.version,
+            generatedAt: fixedDate,
+            evaluations: [restored]
+        )
+        let reevaluated = try #require(evaluator.reevaluate(report: report, rubric: rubric, thresholds: lowered).evaluations.first)
+        #expect(reevaluated.verdict == .reject)
+        #expect(reevaluated.rejectReasons == ["test_gate"])
+        #expect(reevaluated.gateConfidences == ["test_gate": 0.95])
+
+        // Raising the threshold back restores the original verdict.
+        let raised = try #require(
+            evaluator.reevaluate(report: report, rubric: rubric, thresholds: rubric.thresholds).evaluations.first
+        )
+        #expect(raised.verdict == .pick)
+    }
+
     @Test func evaluatorComparesNormalizedThresholdsWithoutNativeRescaling() throws {
         let evaluator = DecisionEvaluator(now: { Date(timeIntervalSince1970: 0) })
         let rubric = makeTestRubric()

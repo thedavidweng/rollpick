@@ -13,6 +13,9 @@ public struct PhotoEvaluation: Codable, Equatable, Sendable {
     public let starRating: Int
     public let colorLabel: MetadataColorLabel?
     public let gateResults: [String: Double]
+    /// The model's confidence in each hard-gate answer, keyed like `gateResults`. Nil for sessions saved before
+    /// confidences were persisted and for manual placeholders.
+    public let gateConfidences: [String: Double]?
     public let scoreResults: [String: Double]
     public let weightedScore: Double
     public let minConfidence: Double
@@ -30,6 +33,7 @@ public struct PhotoEvaluation: Codable, Equatable, Sendable {
         starRating: Int,
         colorLabel: MetadataColorLabel? = nil,
         gateResults: [String: Double],
+        gateConfidences: [String: Double]? = nil,
         scoreResults: [String: Double],
         weightedScore: Double,
         minConfidence: Double,
@@ -46,6 +50,7 @@ public struct PhotoEvaluation: Codable, Equatable, Sendable {
         self.starRating = starRating
         self.colorLabel = colorLabel
         self.gateResults = gateResults
+        self.gateConfidences = gateConfidences
         self.scoreResults = scoreResults
         self.weightedScore = weightedScore
         self.minConfidence = minConfidence
