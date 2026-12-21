@@ -170,7 +170,7 @@ public struct DecisionsAPIClient: Sendable {
 
         var instructions = rubric.burstComparison.instructions
         if !rubric.burstComparison.tieBreakers.isEmpty {
-            instructions += "\nBreak ties in this order: \(rubric.burstComparison.tieBreakers.joined(separator: "; "))."
+            instructions += "\nWhen frames are close, compare them in this order: \(rubric.burstComparison.tieBreakers.joined(separator: "; "))."
         }
 
         return CreateDecisionRequest(

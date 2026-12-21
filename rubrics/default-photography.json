@@ -166,7 +166,7 @@
   ],
   "burstComparison": {
     "id": "burst_champion",
-    "instructions": "Compare the surviving burst frames as a closed set and choose exactly one champion. Prioritize sharp eyes and facial micro-expression first, then gesture and body geometry, then composition, edge cleanliness, and lighting consistency. Ignore differences too small to notice at normal viewing size. If two frames are equivalent, choose the one with the cleaner frame edges and fewer cropped distractions.",
+    "instructions": "Compare the surviving burst frames as a closed set and choose the strongest one. Prioritize sharp eyes and facial micro-expression first, then gesture and body geometry, then composition, edge cleanliness, and lighting consistency. Ignore differences too small to notice at normal viewing size, and choose tie when no frame is meaningfully better.",
     "minimumFrames": 2,
     "maximumFrames": 6,
     "tieBreakers": [
