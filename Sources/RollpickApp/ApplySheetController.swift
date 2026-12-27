@@ -54,6 +54,8 @@ final class ApplySheetController: NSViewController {
 
         progressIndicator.style = .spinning
         progressIndicator.controlSize = .small
+        // Stays in the row when stopped so the summary text doesn't jump sideways.
+        progressIndicator.isDisplayedWhenStopped = false
         summaryLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         summaryLabel.preferredMaxLayoutWidth = 360
         let summaryRow = NSStackView(views: [progressIndicator, summaryLabel])
@@ -67,6 +69,8 @@ final class ApplySheetController: NSViewController {
         optionsStack.setCustomSpacing(16, after: options[2])
 
         applyButton.keyEquivalent = "\r"
+        // Wide enough for "Write 1234 Changes" so the buttons don't move as the count changes.
+        applyButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
         applyButton.isEnabled = false
         applyButton.target = self
         applyButton.action = #selector(applyNow(_:))
@@ -76,7 +80,7 @@ final class ApplySheetController: NSViewController {
 
         view = SheetLayout.make(
             title: "Write Ratings and Tags",
-            body: "Choose where Rollpick records your picks, rejects, and star ratings. Original image data never changes.",
+            body: "Original image data never changes.",
             content: [optionsStack],
             buttons: [cancelButton, applyButton]
         )
@@ -95,7 +99,6 @@ final class ApplySheetController: NSViewController {
     private func startDryRun() {
         runningTask?.cancel()
         applyButton.isEnabled = false
-        progressIndicator.isHidden = false
         progressIndicator.startAnimation(nil)
         summaryLabel.stringValue = "Checking what will change…"
         plannedOptions = options(dryRun: true)
@@ -111,7 +114,6 @@ final class ApplySheetController: NSViewController {
                 return
             }
             self.progressIndicator.stopAnimation(nil)
-            self.progressIndicator.isHidden = true
             self.summaryLabel.stringValue = self.describe(summary)
             self.applyButton.isEnabled = summary.plannedCount > 0
             self.applyButton.title = summary.plannedCount > 0 ? "Write \(summary.plannedCount) Changes" : "Nothing to Write"
@@ -148,7 +150,6 @@ final class ApplySheetController: NSViewController {
 
     @objc private func applyNow(_ sender: Any?) {
         applyButton.isEnabled = false
-        progressIndicator.isHidden = false
         progressIndicator.startAnimation(nil)
         summaryLabel.stringValue = "Writing…"
         let evaluations = store.evaluatedRowsForOutput

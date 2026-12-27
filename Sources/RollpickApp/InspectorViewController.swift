@@ -257,11 +257,6 @@ final class InspectorViewController: NSViewController {
                 return
             }
             detailStack.addArrangedSubview(sectionTitle(store.rootURL == nil ? "No Folder Open" : "No Photo Selected"))
-            detailStack.addArrangedSubview(secondaryLabel(
-                store.rootURL == nil
-                    ? "Open or drop a photo folder to see each photo’s details and AI scores here."
-                    : "Select a photo to see its details and AI scores."
-            ))
             return
         }
 

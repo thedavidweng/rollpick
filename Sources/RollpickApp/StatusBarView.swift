@@ -117,7 +117,8 @@ final class StatusBarView: NSView {
     }
 
     private func configureLabel(_ label: NSTextField, alignment: NSTextAlignment) {
-        label.font = .systemFont(ofSize: 11)
+        // Counts change while AI Cull runs; fixed-width digits keep the text from jittering.
+        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         label.alignment = alignment
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
