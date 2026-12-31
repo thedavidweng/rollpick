@@ -7,16 +7,41 @@ on:
   pull_request:
     branches:
       - main
+  schedule:
+    - cron: "14 11 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }} # A push must not cancel a scheduled run.
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Find the last scheduled run that passed.
+      pull-requests: read # Find the pull request of a pushed commit.
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      full: ${{ steps.changes.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changes
+        uses: thedavidweng/.github/changes@205dc855d06e1dde491eb50989986c2417e95ca9 # v1.3.0
+        with:
+          full-paths: '^mise\.toml$'
+
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     name: Build, Test and Hygiene
     runs-on: macos-latest
     timeout-minutes: 15
@@ -31,3 +56,16 @@ jobs:
 
       - name: Run repository gate
         run: mise run gate
+
+  report:
+    needs: [changes, test]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: read # Find the last scheduled run that passed.
+      issues: write # Open and close the failure issue.
+    steps:
+      - uses: thedavidweng/.github/full-run-report@205dc855d06e1dde491eb50989986c2417e95ca9 # v1.3.0
+        with:
+          needs: ${{ toJSON(needs) }}
