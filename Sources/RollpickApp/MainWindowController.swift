@@ -120,6 +120,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     private func configureToolbar() {
         filterControl.segmentStyle = .automatic
+        // Segment labels carry live counts; fixed-width digits keep the control from jittering.
+        filterControl.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         filterControl.segmentCount = CullSessionStore.Filter.allCases.count
         filterControl.trackingMode = .selectOne
         for (index, filter) in CullSessionStore.Filter.allCases.enumerated() {

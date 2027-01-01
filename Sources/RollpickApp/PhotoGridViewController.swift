@@ -623,7 +623,7 @@ final class PhotoGridViewController: NSViewController, NSCollectionViewDataSourc
         scrollView.isHidden = loadingFolderName != nil
 
         if let loadingFolderName {
-            messageView.show(symbol: nil, loading: true, title: "Reading “\(loadingFolderName)”…", detail: "Finding photos and any saved culling report.")
+            messageView.show(symbol: nil, loading: true, title: "Reading “\(loadingFolderName)”…", detail: "")
             return
         }
         guard hasFolder, rows.isEmpty else {
